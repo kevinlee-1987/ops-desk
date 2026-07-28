@@ -1,3 +1,20 @@
+/**
+ * Cloudflare D1 询盘同步 —— 当前未启用，保留备用。
+ *
+ * 方向是对的，而且比 CRM 那条更好：elandmake.com 的表单把 referrer、landing_page、
+ * source_host 一起存进了 D1，面板的归因逻辑能直接从 referrer 推出渠道 —— 这正是
+ * 从 CRM 拿不到的那部分。
+ *
+ * 没有启用的原因（2026-07-28 实测）：
+ *   - D1 里只有 1 条记录，且 referrer 为空，归因字段还没真正采到；
+ *   - 它靠 `npx wrangler` 子进程取数，VPS 上没装 wrangler 也没有 Cloudflare 登录态，
+ *     每轮自动同步都会失败一次，在导入记录里堆无用的 failed；
+ *   - 它是唯一一个调外部 CLI 的连接器，其余都是 HTTP 或本地查询，多一类故障模式。
+ *
+ * 重新启用之前应当改成走 Cloudflare D1 的 HTTP API（配一个 API Token），
+ * 这样服务器上也能跑，形态和其他连接器一致。
+ */
+
 import 'server-only';
 
 import { execFile } from 'node:child_process';
@@ -45,9 +62,13 @@ async function query(database: string): Promise<D1Row[]> {
   if (!/^[A-Za-z0-9_-]+$/.test(database)) throw new Error('Invalid D1 database name.');
   const executable = process.env.WRANGLER_COMMAND ||
     (process.platform === 'win32' ? 'npx.cmd' : 'npx');
+  const quote = String.fromCharCode(34);
+  const command = process.platform === 'win32'
+    ? quote + SQL.replace(/\r?\n/g, ' ') + quote
+    : SQL;
   const args = executable.toLowerCase().includes('npx')
-    ? ['wrangler', 'd1', 'execute', database, '--remote', '--command', SQL, '--json']
-    : ['d1', 'execute', database, '--remote', '--command', SQL, '--json'];
+    ? ['wrangler', 'd1', 'execute', database, '--remote', '--command', command, '--json']
+    : ['d1', 'execute', database, '--remote', '--command', command, '--json'];
   const { stdout } = await run(executable, args, {
     timeout: 120_000,
     maxBuffer: 4 * 1024 * 1024,
@@ -72,13 +93,7 @@ export async function syncD1Leads(
   if (domain.toLowerCase() !== 'elandmake.com') {
     return { status: 'success', matched: 0, message: 'D1: not configured for this site.' };
   }
-  const database = process.env.ELANDMAKE_D1_DATABASE_NAME;
-  if (!database) {
-    return {
-      status: 'needs_configuration',
-      message: 'Set ELANDMAKE_D1_DATABASE_NAME to pull website inquiries.',
-    };
-  }
+  const database = process.env.ELANDMAKE_D1_DATABASE_NAME || 'elandmake-leads';
   const importId = beginImport(siteId, 'd1', 'elandmake.com website inquiries');
   try {
     const rows = await query(database);

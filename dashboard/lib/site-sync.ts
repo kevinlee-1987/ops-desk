@@ -4,7 +4,6 @@ import { randomUUID } from "node:crypto";
 import { google } from "googleapis";
 import db, { initializeDatabase } from "@/lib/db";
 
-import { syncD1Leads } from '@/lib/d1-leads';
 import { syncReacho } from '@/lib/reacho';
 
 type SiteRow = { id: string; domain: string; ga4_property_id: string | null; gsc_site_url: string | null };
@@ -39,9 +38,6 @@ async function runSiteSync(siteId: string): Promise<SiteSyncResult> {
   const auth = new google.auth.GoogleAuth({ scopes: ["https://www.googleapis.com/auth/analytics.readonly", "https://www.googleapis.com/auth/webmasters.readonly"] });
   const messages: string[] = [];
   let success = true;
-  const d1Result = await syncD1Leads(site.id, site.domain);
-  messages.push(d1Result.message);
-  if (d1Result.status === 'failed') success = false;
   const reachoResult = await syncReacho(site.id);
   messages.push(reachoResult.message);
   if (reachoResult.status === 'failed') success = false;
