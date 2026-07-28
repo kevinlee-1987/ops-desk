@@ -45,7 +45,30 @@ sudo chmod 750 /etc/ops-desk
 
 ## 3. 传代码
 
-不要传 `node_modules` / `.next` / `data` / `credentials`：
+不要传 `node_modules` / `.next` / `data` / `credentials` / `.env`。
+
+**Windows（Git Bash）没有 `rsync`**，所以本地打包、远端解包，再由远端的 rsync 落地
+（`--delete` 语义不变，仍会清掉服务器上已删除的文件）：
+
+```bash
+# 在 E:\website\ops-desk 下执行
+tar -czf - \
+  --exclude=node_modules --exclude=.next --exclude=data \
+  --exclude=credentials --exclude=.env --exclude='*.log' \
+  --exclude=.dashboard-port --exclude=tsconfig.tsbuildinfo \
+  -C dashboard . > /tmp/src.tgz
+scp -q /tmp/src.tgz kevinai-studio.com:/tmp/ops-desk-src.tgz
+
+ssh kevinai-studio.com '
+rm -rf /tmp/ops-desk-src && mkdir -p /tmp/ops-desk-src
+tar -xzf /tmp/ops-desk-src.tgz -C /tmp/ops-desk-src
+# 保险：确认打包时没把凭证带上
+ls -a /tmp/ops-desk-src | grep -qE "^\.env$|^credentials$|^data$" && echo "!!! 含敏感文件，中止" && exit 1
+sudo rsync -a --delete /tmp/ops-desk-src/ /opt/ops-desk/
+sudo chown -R opsdesk:opsdesk /opt/ops-desk'
+```
+
+Linux/macOS 上可以直接一步 rsync：
 
 ```bash
 rsync -av --delete \
@@ -189,9 +212,25 @@ sudo systemctl restart ops-desk
 
 ## 备份
 
+**这台机器上没有装 `sqlite3` 命令**，别照搬 `.backup` 的写法。
+
+数据库开着 WAL，所以 `operations-desk.sqlite` 之外还有 `-wal`（可能有几 MB 未合并的
+数据）和 `-shm`。**只拷主库文件会丢掉 WAL 里的部分 —— 恢复时看起来正常，其实少了最近
+一段数据。** 停服务后三个文件一起拷：
+
 ```bash
-sudo -u opsdesk sqlite3 /var/lib/ops-desk/operations-desk.sqlite \
-  ".backup '/var/lib/ops-desk/backup-$(date +%F).sqlite'"
+sudo systemctl stop ops-desk
+
+D=/var/lib/ops-desk
+S=backup-$(date +%F)
+for f in operations-desk.sqlite operations-desk.sqlite-shm operations-desk.sqlite-wal; do
+  [ -f $D/$f ] && sudo cp -a $D/$f $D/$S.${f#operations-desk.}
+done
+sudo ls -la $D
+
+sudo systemctl start ops-desk
 ```
+
+恢复时同样三个文件一起放回去，缺一个就等于回到上一次 checkpoint。
 
 （注意备份文件里 `ai_providers.api_key` 是明文，别往公开的地方传。）
