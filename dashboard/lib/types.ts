@@ -1,0 +1,9 @@
+export type Site = { id:string; name:string; domain:string; ga4PropertyId:string|null; gscSiteUrl:string|null; currency:string; timezone:string; targetCountry:string; language:string; enabled:boolean; };
+export type Alert = { id:string; siteName:string; severity:"warning"|"error"|"info"; message:string; createdAt:string; };
+export type TrafficBreakdown = { label:string; users:number; sessions:number; pageViews:number; };
+export type SeoBreakdown = { label:string; clicks:number; impressions:number; ctr:number; position:number; };
+export type DailyTrend = { date:string; users:number; clicks:number; };
+export type EventBreakdown = { label:string; events:number; users:number; };
+export type AiProvider = { id:string; name:string; protocol:"responses"|"chat_completions"|"deepseek"|"gemini"; endpoint:string; model:string; enabled:boolean; hasApiKey:boolean; };
+export type AiAnalysis = { provider:string; model:string; content:string; generatedAt:string; };
+export type DashboardSnapshot = { sites:Site[]; rangeDays:7|28|90; totals:{users7d:number; users28d:number; clicks7d:number; clicks28d:number; leads7d:number; orderAmount7d:number}; trafficTrend:DailyTrend[]; trafficSources:TrafficBreakdown[]; events:EventBreakdown[]; landingPages:TrafficBreakdown[]; keywords:SeoBreakdown[]; seoPages:SeoBreakdown[]; alerts:Alert[]; dataState:"waiting_for_connection"|"connected"; };

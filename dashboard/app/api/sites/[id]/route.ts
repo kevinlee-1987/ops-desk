@@ -1,0 +1,4 @@
+import { NextResponse } from "next/server";
+import { updateSiteConnection } from "@/lib/dashboard-data";
+export const runtime = "nodejs";
+export async function PATCH(request: Request,{params}:{params:Promise<{id:string}>}) { const {id}=await params; const body=await request.json() as Record<string,unknown>; const ga4PropertyId=String(body.ga4PropertyId??"").trim()||null; const gscSiteUrl=String(body.gscSiteUrl??"").trim()||null; const site=updateSiteConnection(id,ga4PropertyId,gscSiteUrl); if(!site) return NextResponse.json({error:"Site not found."},{status:404}); return NextResponse.json({site}); }
