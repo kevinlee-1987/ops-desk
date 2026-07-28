@@ -57,6 +57,18 @@ test("东南亚 matches by country even though GA4 has no such continent", () =>
   assert.equal(matchesTarget(vietnam, parseTargets("亚洲")), true);
 });
 
+test("Chinese country names resolve to GA4 country names", () => {
+  assert.equal(matchesTarget(us, parseTargets("美国")), true);
+  assert.equal(matchesTarget(germany, parseTargets("德国")), true);
+  assert.equal(matchesTarget(canada, parseTargets("美国")), false);
+  // 美国 + 欧洲：点名一个国家，加一个大洲
+  const targets = parseTargets("美国,欧洲");
+  assert.equal(matchesTarget(us, targets), true);
+  assert.equal(matchesTarget(germany, targets), true);
+  assert.equal(matchesTarget(canada, targets), false, "加拿大属于北美但没被点名");
+  assert.equal(matchesTarget(china, targets), false);
+});
+
 test("no target matches nothing; rows without continent still match countries", () => {
   assert.equal(matchesTarget(us, []), false);
   // 上一次同步还没有 continent 字段的历史行：国家名照样能比，区域比不了

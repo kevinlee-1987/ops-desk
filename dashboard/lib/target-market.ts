@@ -39,6 +39,23 @@ const COUNTRY_GROUPS: Record<string, string[]> = {
   "south america": ["brazil", "argentina", "chile", "colombia", "peru", "uruguay", "paraguay", "bolivia", "ecuador", "venezuela"],
 };
 
+/**
+ * 常用国家的中文名 → GA4 country 取值。只收目标市场里真会写到的那些；
+ * 没收录的直接填 GA4 的英文名即可（匹配逻辑本来就按国家名比）。
+ */
+const COUNTRY_ALIASES: Record<string, string> = {
+  "美国": "united states", "加拿大": "canada", "墨西哥": "mexico", "巴西": "brazil",
+  "德国": "germany", "法国": "france", "英国": "united kingdom", "意大利": "italy",
+  "西班牙": "spain", "荷兰": "netherlands", "波兰": "poland", "瑞典": "sweden",
+  "瑞士": "switzerland", "比利时": "belgium", "爱尔兰": "ireland", "葡萄牙": "portugal",
+  "丹麦": "denmark", "挪威": "norway", "芬兰": "finland", "奥地利": "austria",
+  "日本": "japan", "韩国": "south korea", "印度": "india", "澳大利亚": "australia",
+  "新西兰": "new zealand", "新加坡": "singapore", "越南": "vietnam", "泰国": "thailand",
+  "马来西亚": "malaysia", "印尼": "indonesia", "菲律宾": "philippines",
+  "阿联酋": "united arab emirates", "沙特": "saudi arabia", "土耳其": "turkey",
+  "俄罗斯": "russia", "南非": "south africa", "中国": "china",
+};
+
 /** 逗号（中英文）、顿号或分号分隔，空项丢弃。 */
 export function parseTargets(value: string | null | undefined): string[] {
   if (!value) return [];
@@ -54,8 +71,8 @@ function resolve(target: string) {
   if (group) return { continent: null, countries: new Set(group) };
   const continent = CONTINENTS[key];
   if (continent) return { continent, countries: null as Set<string> | null };
-  // 既不是区域也不是分组，就当国家名比
-  return { continent: null, countries: new Set([key]) };
+  // 既不是区域也不是分组，就当国家名比；中文名先翻成 GA4 的英文名
+  return { continent: null, countries: new Set([COUNTRY_ALIASES[key] ?? key]) };
 }
 
 /** 命中任一目标项即为目标市场。 */
@@ -70,7 +87,3 @@ export function matchesTarget(row: GeoRow, targets: string[]): boolean {
   });
 }
 
-/** 供 UI 展示：把用户填的原始值整理成规范的分隔形式。 */
-export function formatTargets(value: string | null | undefined): string {
-  return parseTargets(value).join(", ");
-}
