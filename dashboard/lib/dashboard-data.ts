@@ -1,7 +1,7 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import db, { initializeDatabase } from "@/lib/db";
-import type { Alert, DailyTrend, DashboardSnapshot, EventBreakdown, QueryPagePair, RankMover, SeoBreakdown, Site, TrafficBreakdown } from "@/lib/types";
+import type { Alert, DailyTrend, DashboardSnapshot, EventBreakdown, QueryPagePair, RankMover, SeoBreakdown, Site, SiteCard, SiteSyncStatus, TrafficBreakdown } from "@/lib/types";
 
 export type DateRangeDays = 7 | 28 | 90;
 const validDays = new Set<number>([7, 28, 90]);
@@ -129,6 +129,10 @@ export function getDashboardSnapshot(siteId?: string, requestedDays?: number): D
   const sources = (db.prepare("SELECT source,medium,SUM(users) AS users,SUM(sessions) AS sessions,SUM(conversions) AS conversions FROM ga_source_metrics WHERE date>=? AND site_id IN (" + marks + ") GROUP BY source,medium ORDER BY users DESC LIMIT 15").all(rangeStart, ...ids) as Array<{ source: string; medium: string; users: number; sessions: number; conversions: number }>)
     .map((row) => ({ source: String(row.source), medium: String(row.medium), users: Number(row.users), sessions: Number(row.sessions), conversions: Number(row.conversions) }));
 
+  // 设备：B2B 站点若移动端占比过高，通常说明流量结构与采购决策场景不匹配。
+  const devices = (db.prepare("SELECT device AS label,SUM(users) AS users,SUM(sessions) AS sessions,SUM(conversions) AS conversions FROM ga_device_metrics WHERE date>=? AND site_id IN (" + marks + ") GROUP BY device ORDER BY users DESC").all(rangeStart, ...ids) as Array<{ label: string; users: number; sessions: number; conversions: number }>)
+    .map((row) => ({ label: String(row.label), users: Number(row.users), sessions: Number(row.sessions), conversions: Number(row.conversions) }));
+
   const pairSnapshot = latestWindow("gsc_query_page_metrics");
   const pairRows = pairSnapshot
     ? (db.prepare("SELECT query,page_url AS pageUrl,SUM(clicks) AS clicks,SUM(impressions) AS impressions,CASE WHEN SUM(impressions)>0 THEN CAST(SUM(clicks) AS REAL)/SUM(impressions) ELSE 0 END AS ctr,CASE WHEN SUM(impressions)>0 THEN SUM(average_position*impressions)/SUM(impressions) ELSE 0 END AS position FROM gsc_query_page_metrics WHERE snapshot_date=? AND window_days=? AND site_id IN (" + marks + ") GROUP BY query,page_url ORDER BY impressions DESC").all(pairSnapshot, rangeDays, ...ids) as QueryPagePair[])
@@ -159,23 +163,82 @@ export function getDashboardSnapshot(siteId?: string, requestedDays?: number): D
     fallers = movers.filter((row) => row.delta > 0).sort((a, b) => b.delta - a.delta).slice(0, 10);
   }
 
+  // 每站点卡片：始终覆盖全部站点，不受当前选中站点影响 —— 总览就是用来横向比站的。
+  // 用 GROUP BY site_id 一次查完，站点数增长时不会变成 N 次查询。
+  const bySite = (table: string, column: string, from: string, to?: string, where = "") => {
+    const clause = to ? "date>=? AND date<?" : "date>=?";
+    const rows = db.prepare("SELECT site_id AS siteId,COALESCE(SUM(" + column + "),0) AS value FROM " + table + " WHERE " + clause + where + " GROUP BY site_id").all(...(to ? [from, to] : [from])) as Array<{ siteId: string; value: number }>;
+    return new Map(rows.map((row) => [String(row.siteId), Number(row.value)]));
+  };
+  const cardUsers7 = bySite("ga_daily_metrics", "users", start7);
+  const cardUsers28 = bySite("ga_daily_metrics", "users", start28);
+  const cardPrevUsers7 = bySite("ga_daily_metrics", "users", start14, start7);
+  const cardClicks7 = bySite("gsc_daily_metrics", "clicks", start7);
+  const cardClicks28 = bySite("gsc_daily_metrics", "clicks", start28);
+  const cardPrevClicks7 = bySite("gsc_daily_metrics", "clicks", start14, start7);
+  const cardLeads7 = new Map((db.prepare("SELECT site_id AS siteId,COALESCE(SUM(users),0) AS value FROM ga_event_metrics WHERE event_name=? AND date>=? GROUP BY site_id").all("generate_lead", start7) as Array<{ siteId: string; value: number }>).map((row) => [String(row.siteId), Number(row.value)]));
+  const siteCards: SiteCard[] = sites.map((site) => ({
+    siteId: site.id,
+    name: site.name,
+    domain: site.domain,
+    configured: Boolean(site.ga4PropertyId && site.gscSiteUrl),
+    users7d: cardUsers7.get(site.id) ?? 0,
+    users28d: cardUsers28.get(site.id) ?? 0,
+    clicks7d: cardClicks7.get(site.id) ?? 0,
+    clicks28d: cardClicks28.get(site.id) ?? 0,
+    leads7d: cardLeads7.get(site.id) ?? 0,
+    usersDelta7d: delta(cardUsers7.get(site.id) ?? 0, cardPrevUsers7.get(site.id) ?? 0),
+    clicksDelta7d: delta(cardClicks7.get(site.id) ?? 0, cardPrevClicks7.get(site.id) ?? 0),
+  }));
+
+  // 每个站点每个数据源的最近一次同步，用于站点管理页显示连接状态与失败原因。
+  const syncStatus = (db.prepare("SELECT site_id AS siteId,source,status,started_at AS startedAt,finished_at AS finishedAt,records_synced AS recordsSynced,error_message AS errorMessage FROM sync_runs r WHERE started_at=(SELECT MAX(started_at) FROM sync_runs WHERE site_id=r.site_id AND source=r.source)").all() as Array<Record<string, unknown>>)
+    .map((row) => ({ siteId: String(row.siteId), source: String(row.source) as SiteSyncStatus["source"], status: String(row.status), startedAt: String(row.startedAt), finishedAt: row.finishedAt ? String(row.finishedAt) : null, recordsSynced: Number(row.recordsSynced ?? 0), errorMessage: row.errorMessage ? String(row.errorMessage) : null }));
+
   const hasData = users28 > 0 || clicks28 > 0;
   const configured = scopedSites.some((site) => site.ga4PropertyId && site.gscSiteUrl);
 
   // 告警在读取时实时算，不落 alerts 表：数据一变就跟着变，也不用处理去重和过期。
-  const scopeName = scopedSites.length === 1 ? scopedSites[0].name : (scopedSites[0]?.name ?? "Site");
+  // 跨站聚合的告警不能挂在某一个站点名下 —— 那会把「全站合计」误读成某个站点的问题。
+  const scopeName = scopedSites.length === 1 ? scopedSites[0].name : "全部站点";
   const alerts: Alert[] = [];
   const now = new Date().toISOString();
-  const add = (id: string, severity: Alert["severity"], message: string) => alerts.push({ id, siteName: scopeName, severity, message, createdAt: now });
+  const add = (id: string, severity: Alert["severity"], message: string, siteName = scopeName) => alerts.push({ id, siteName, severity, message, createdAt: now });
 
   if (!configured && !hasData) add("connection", "info", "GA4 and Search Console are not connected. All metrics are zero, not real performance.");
 
   // 最近一次同步失败
   const failed = db.prepare("SELECT si.name AS site,r.source,r.error_message AS error FROM sync_runs r JOIN sites si ON si.id=r.site_id WHERE r.site_id IN (" + marks + ") AND r.status='failed' AND r.started_at=(SELECT MAX(started_at) FROM sync_runs WHERE site_id=r.site_id AND source=r.source) ").all(...ids) as Array<{ site: string; source: string; error: string | null }>;
-  for (const row of failed) add("sync-" + row.site + "-" + row.source, "error", row.site + " 的 " + (row.source === "ga4" ? "GA4" : "Search Console") + " 最近一次同步失败：" + (row.error ?? "未知错误").slice(0, 120));
+  const sourceName = (source: string) => source === "ga4" ? "GA4" : source === "gsc" ? "Search Console" : "索引检查";
+  for (const row of failed) add("sync-" + row.site + "-" + row.source, "error", sourceName(row.source) + " 最近一次同步失败：" + (row.error ?? "未知错误").slice(0, 120), row.site);
 
   // 流量周环比大幅下滑
   if (prevUsers7 >= 10 && users7 < prevUsers7 * 0.7) add("traffic-drop", "warning", "近 7 天用户 " + users7 + "，较上一周期 " + prevUsers7 + " 下滑 " + Math.round((1 - users7 / prevUsers7) * 100) + "%。");
+
+  // 自然搜索点击下滑 —— 与用户数下滑分开报，因为处理动作完全不同
+  if (prevClicks7 >= 10 && clicks7 < prevClicks7 * 0.75) add("clicks-drop", "warning", "近 7 天自然搜索点击 " + clicks7 + "，较上一周期 " + prevClicks7 + " 下滑 " + Math.round((1 - clicks7 / prevClicks7) * 100) + "%。");
+
+  // 展现下滑 —— 展现掉说明是被搜索看到的机会变少（收录/排名/需求），不是 CTR 问题
+  const impressions7 = Number(sum("gsc_daily_metrics", "impressions", start7).value);
+  const prevImpressions7 = sumBetween("gsc_daily_metrics", "impressions", start14, start7);
+  if (prevImpressions7 >= 100 && impressions7 < prevImpressions7 * 0.75) add("impressions-drop", "warning", "近 7 天展现 " + impressions7 + "，较上一周期 " + prevImpressions7 + " 下滑 " + Math.round((1 - impressions7 / prevImpressions7) * 100) + "%。展现下滑通常先于点击下滑。");
+
+  // 平均排名下降 ≥5 位。按展现加权，避免长尾词把均值带偏。
+  const weightedPosition = (from: string, to?: string) => {
+    const clause = to ? "date>=? AND date<?" : "date>=?";
+    const row = db.prepare("SELECT CASE WHEN SUM(impressions)>0 THEN SUM(average_position*impressions)/SUM(impressions) ELSE 0 END AS value FROM gsc_daily_metrics WHERE " + clause + " AND site_id IN (" + marks + ")").get(...(to ? [from, to] : [from]), ...ids) as { value: number };
+    return Number(row.value);
+  };
+  const position7 = weightedPosition(start7);
+  const prevPosition7 = weightedPosition(start14, start7);
+  if (prevPosition7 > 0 && position7 - prevPosition7 >= 5) add("position-drop", "warning", "近 7 天平均排名从 " + prevPosition7.toFixed(1) + " 位降到 " + position7.toFixed(1) + " 位，下降 " + (position7 - prevPosition7).toFixed(1) + " 位。");
+
+  // 连续 24 小时无 GA4 数据 —— 埋点掉了或属性配置出错，比任何指标下滑都优先处理
+  if (configured) {
+    const latestGaDate = (db.prepare("SELECT MAX(date) AS value FROM ga_daily_metrics WHERE site_id IN (" + marks + ")").get(...ids) as { value: string | null }).value;
+    const yesterday = startDate(2);
+    if (!latestGaDate || latestGaDate < yesterday) add("ga-stale", "error", latestGaDate ? "GA4 最近一条数据停留在 " + latestGaDate + "，已超过 24 小时没有新数据。请检查埋点与属性配置。" : "GA4 尚无任何数据。请确认 Property ID 与服务账号权限。");
+  }
 
   // 询盘断流
   if (prevLeads7 > 0 && leads7 === 0) add("leads-zero", "warning", "近 7 天没有任何询盘，上一周期有 " + prevLeads7 + " 个。");
@@ -208,6 +271,9 @@ export function getDashboardSnapshot(siteId?: string, requestedDays?: number): D
     seoPages,
     countries,
     sources,
+    devices,
+    siteCards,
+    syncStatus,
     queryPages,
     indexCoverage,
     risers,

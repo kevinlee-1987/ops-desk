@@ -87,7 +87,8 @@ export function AiAnalysisPanel({ siteId, days, language }: Props) {
     setProviderId((current) => current || items[0]?.id || "");
   };
 
-  useEffect(() => { void loadProviders(); }, []);
+  // 推到微任务里执行：直接在 effect 体内同步触发 setState 会造成级联渲染。
+  useEffect(() => { queueMicrotask(() => { void loadProviders(); }); }, []);
 
   const changeProtocol = (next: "responses" | "chat_completions" | "deepseek" | "gemini") => {
     setProtocol(next);

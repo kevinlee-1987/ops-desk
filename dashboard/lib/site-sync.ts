@@ -41,13 +41,14 @@ async function runSiteSync(siteId: string): Promise<SiteSyncResult> {
   const gaRun = begin(site.id, "ga4");
   try {
     const ga = google.analyticsdata({ version: "v1beta", auth });
-    const [daily, page, channel, events, country, source] = await Promise.all([
+    const [daily, page, channel, events, country, source, device] = await Promise.all([
       ga.properties.runReport({ property: "properties/" + site.ga4_property_id, requestBody: { ...dates, dimensions: [{ name: "date" }], metrics: [{ name: "activeUsers" }, { name: "sessions" }, { name: "screenPageViews" }, { name: "engagementRate" }, { name: "conversions" }] } }),
       ga.properties.runReport({ property: "properties/" + site.ga4_property_id, requestBody: { ...dates, dimensions: [{ name: "date" }, { name: "pagePathPlusQueryString" }], metrics: [{ name: "activeUsers" }, { name: "sessions" }, { name: "screenPageViews" }, { name: "conversions" }], limit: "100000" } }),
       ga.properties.runReport({ property: "properties/" + site.ga4_property_id, requestBody: { ...dates, dimensions: [{ name: "date" }, { name: "sessionDefaultChannelGroup" }], metrics: [{ name: "activeUsers" }, { name: "sessions" }, { name: "conversions" }], limit: "100000" } }),
       ga.properties.runReport({ property: "properties/" + site.ga4_property_id, requestBody: { ...dates, dimensions: [{ name: "date" }, { name: "eventName" }], metrics: [{ name: "eventCount" }, { name: "activeUsers" }], limit: "100000" } }),
       ga.properties.runReport({ property: "properties/" + site.ga4_property_id, requestBody: { ...dates, dimensions: [{ name: "date" }, { name: "country" }], metrics: [{ name: "activeUsers" }, { name: "sessions" }, { name: "conversions" }], limit: "100000" } }),
       ga.properties.runReport({ property: "properties/" + site.ga4_property_id, requestBody: { ...dates, dimensions: [{ name: "date" }, { name: "sessionSource" }, { name: "sessionMedium" }], metrics: [{ name: "activeUsers" }, { name: "sessions" }, { name: "conversions" }], limit: "100000" } }),
+      ga.properties.runReport({ property: "properties/" + site.ga4_property_id, requestBody: { ...dates, dimensions: [{ name: "date" }, { name: "deviceCategory" }], metrics: [{ name: "activeUsers" }, { name: "sessions" }, { name: "conversions" }], limit: "100000" } }),
     ]);
     const dailyRows = daily.data.rows ?? [];
     const pageRows = page.data.rows ?? [];
@@ -55,6 +56,7 @@ async function runSiteSync(siteId: string): Promise<SiteSyncResult> {
     const eventRows = events.data.rows ?? [];
     const countryRows = country.data.rows ?? [];
     const sourceRows = source.data.rows ?? [];
+    const deviceRows = device.data.rows ?? [];
 
     const saveDaily = db.prepare("INSERT INTO ga_daily_metrics (site_id,date,users,sessions,page_views,engagement_rate,conversions) VALUES (?,?,?,?,?,?,?) ON CONFLICT(site_id,date) DO UPDATE SET users=excluded.users,sessions=excluded.sessions,page_views=excluded.page_views,engagement_rate=excluded.engagement_rate,conversions=excluded.conversions");
     for (const row of dailyRows) {
@@ -86,8 +88,13 @@ async function runSiteSync(siteId: string): Promise<SiteSyncResult> {
       const values = row.metricValues ?? [];
       saveSource.run(site.id, day(row.dimensionValues?.[0]?.value ?? ""), row.dimensionValues?.[1]?.value ?? "(direct)", row.dimensionValues?.[2]?.value ?? "(none)", Number(values[0]?.value ?? 0), Number(values[1]?.value ?? 0), Number(values[2]?.value ?? 0));
     }
-    finish(gaRun, "success", dailyRows.length + pageRows.length + channelRows.length + eventRows.length + countryRows.length + sourceRows.length, null);
-    messages.push("GA4: " + dailyRows.length + " daily, " + pageRows.length + " landing-page, " + channelRows.length + " channel, " + eventRows.length + " event, " + countryRows.length + " country, " + sourceRows.length + " source rows");
+    const saveDevice = db.prepare("INSERT INTO ga_device_metrics (site_id,date,device,users,sessions,conversions) VALUES (?,?,?,?,?,?) ON CONFLICT(site_id,date,device) DO UPDATE SET users=excluded.users,sessions=excluded.sessions,conversions=excluded.conversions");
+    for (const row of deviceRows) {
+      const values = row.metricValues ?? [];
+      saveDevice.run(site.id, day(row.dimensionValues?.[0]?.value ?? ""), row.dimensionValues?.[1]?.value ?? "(not set)", Number(values[0]?.value ?? 0), Number(values[1]?.value ?? 0), Number(values[2]?.value ?? 0));
+    }
+    finish(gaRun, "success", dailyRows.length + pageRows.length + channelRows.length + eventRows.length + countryRows.length + sourceRows.length + deviceRows.length, null);
+    messages.push("GA4: " + dailyRows.length + " daily, " + pageRows.length + " landing-page, " + channelRows.length + " channel, " + eventRows.length + " event, " + countryRows.length + " country, " + sourceRows.length + " source, " + deviceRows.length + " device rows");
   } catch (error) {
     success = false;
     const message = errorText(error);
