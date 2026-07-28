@@ -25,3 +25,27 @@ const chineseLabels: Record<string, string> = {
 export function getChannelLabel(channel: string, language: ChannelLanguage) {
   return language === "zh" ? chineseLabels[channel] ?? channel : channel;
 }
+
+/** 出站链接域名 → 人能看懂的联系方式名。认不出的原样返回域名。 */
+const CONTACT_DOMAINS: Record<string, string> = {
+  "wa.me": "WhatsApp", "api.whatsapp.com": "WhatsApp", "web.whatsapp.com": "WhatsApp",
+  "m.me": "Messenger", "messenger.com": "Messenger",
+  "linkedin.com": "LinkedIn", "www.linkedin.com": "LinkedIn",
+  "facebook.com": "Facebook", "www.facebook.com": "Facebook",
+  "t.me": "Telegram", "telegram.me": "Telegram",
+  "work.weixin.qq.com": "企业微信客服",
+  "instagram.com": "Instagram", "www.instagram.com": "Instagram",
+  "twitter.com": "X", "x.com": "X",
+  "youtube.com": "YouTube", "www.youtube.com": "YouTube",
+};
+
+/** 是否属于「客户主动联系」的渠道 —— 这类点击才是询盘的上游信号。 */
+const CONTACT_CHANNELS = new Set(["WhatsApp", "Messenger", "Telegram", "企业微信客服"]);
+
+export function getContactLabel(domain: string): string {
+  return CONTACT_DOMAINS[domain.toLowerCase()] ?? domain;
+}
+
+export function isContactChannel(domain: string): boolean {
+  return CONTACT_CHANNELS.has(getContactLabel(domain));
+}

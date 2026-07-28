@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import db, { initializeDatabase } from "@/lib/db";
 import { isValidTimeZone, windowStart } from "@/lib/dates";
 import { matchesTarget, parseTargets } from "@/lib/target-market";
+import { getContactLabel, isContactChannel } from "@/lib/channel-label";
 import type { Alert, DailyTrend, DashboardSnapshot, EventBreakdown, QueryPagePair, RankMover, SeoBreakdown, Site, SiteCard, SiteSyncStatus, TrafficBreakdown } from "@/lib/types";
 
 export type DateRangeDays = 7 | 28 | 90;
@@ -206,6 +207,10 @@ export function getDashboardSnapshot(siteId?: string, requestedDays?: number): D
   const devices = (db.prepare("SELECT device AS label,SUM(users) AS users,SUM(sessions) AS sessions,SUM(conversions) AS conversions FROM ga_device_metrics WHERE date>=? AND site_id IN (" + marks + ") GROUP BY device ORDER BY users DESC").all(rangeStart, ...ids) as Array<{ label: string; users: number; sessions: number; conversions: number }>)
     .map((row) => ({ label: String(row.label), users: Number(row.users), sessions: Number(row.sessions), conversions: Number(row.conversions) }));
 
+  // 出站联系点击：WhatsApp / Messenger 这类跳出站点的联系方式，按渠道拆。
+  const outboundClicks = (db.prepare("SELECT link_domain AS domain,channel,SUM(events) AS events,SUM(users) AS users FROM ga_outbound_clicks WHERE date>=? AND site_id IN (" + marks + ") GROUP BY link_domain,channel ORDER BY events DESC LIMIT 30").all(rangeStart, ...ids) as Array<{ domain: string; channel: string; events: number; users: number }>)
+    .map((row) => ({ domain: String(row.domain), contact: getContactLabel(String(row.domain)), channel: String(row.channel), events: Number(row.events), users: Number(row.users), isContact: isContactChannel(String(row.domain)) }));
+
   const pairSnapshot = latestWindow("gsc_query_page_metrics");
   const pairRows = pairSnapshot
     ? (db.prepare("SELECT query,page_url AS pageUrl,SUM(clicks) AS clicks,SUM(impressions) AS impressions,CASE WHEN SUM(impressions)>0 THEN CAST(SUM(clicks) AS REAL)/SUM(impressions) ELSE 0 END AS ctr,CASE WHEN SUM(impressions)>0 THEN SUM(average_position*impressions)/SUM(impressions) ELSE 0 END AS position FROM gsc_query_page_metrics WHERE snapshot_date=? AND window_days=? AND site_id IN (" + marks + ") GROUP BY query,page_url ORDER BY impressions DESC").all(pairSnapshot, rangeDays, ...ids) as QueryPagePair[])
@@ -353,6 +358,7 @@ export function getDashboardSnapshot(siteId?: string, requestedDays?: number): D
     countries,
     sources,
     devices,
+    outboundClicks,
     siteCards,
     syncStatus,
     queryPages,
