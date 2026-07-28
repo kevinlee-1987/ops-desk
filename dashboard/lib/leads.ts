@@ -3,12 +3,10 @@ import "server-only";
 import { createHash, randomUUID } from "node:crypto";
 import db, { initializeDatabase } from "@/lib/db";
 
-/** 简化版 B2B 阶段。表结构按完整阶段设计，后续要加寄样/打样只需扩这个数组。 */
-export const STAGES = ["inquiry", "qualified", "quoted", "ordered"] as const;
-export type Stage = (typeof STAGES)[number] | "lost";
-const STAGE_ORDER = new Map<string, number>(STAGES.map((stage, index) => [stage, index]));
-
-export const UNKNOWN = "未知";
+// 归因与阶段规范化已抽到 lib/attribution.ts —— 那是个无副作用的纯模块，可被单元测试直接加载。
+export { STAGES, STAGE_ORDER, UNKNOWN, attributeChannel, normalizeStage, isQualified } from "@/lib/attribution";
+import { attributeChannel, isQualified, normalizeStage, type Stage } from "@/lib/attribution";
+export type { Stage };
 
 export type LeadInput = {
   externalId?: string | null;
@@ -43,47 +41,8 @@ const text = (value: unknown): string | null => {
   return trimmed.length ? trimmed.slice(0, 2000) : null;
 };
 
-const SEARCH_ENGINES = /(^|\.)(google|bing|yahoo|duckduckgo|yandex|baidu|naver|ecosia|brave)\./i;
-const SOCIAL = /(^|\.)(facebook|instagram|linkedin|twitter|x|t|pinterest|reddit|tiktok|youtube|weibo)\./i;
-const AI_ASSISTANTS = /(^|\.)(chatgpt|openai|perplexity|claude|anthropic|gemini|copilot|poe)\./i;
 
-function host(value: string | null): string | null {
-  if (!value) return null;
-  try { return new URL(value.includes("://") ? value : "https://" + value).hostname.toLowerCase(); } catch { return null; }
-}
 
-/**
- * 归因优先级（PRD §14）：明确的 UTM → 引荐来源/媒介 → 未知。
- * 绝不猜测：拿不到任何来源信号时归为「未知」并单列，不摊到 Direct 里。
- */
-export function attributeChannel(input: { utmSource?: string | null; utmMedium?: string | null; referrer?: string | null }): string {
-  const medium = (input.utmMedium ?? "").trim().toLowerCase();
-  const source = (input.utmSource ?? "").trim().toLowerCase();
-  if (medium) {
-    if (/cpc|ppc|paid|ads?/.test(medium)) return "Paid Search";
-    if (/organic/.test(medium)) return "Organic Search";
-    if (/email|newsletter|edm/.test(medium)) return "Email";
-    if (/social/.test(medium)) return "Organic Social";
-    if (/referral/.test(medium)) return "Referral";
-    if (/none|direct/.test(medium)) return "Direct";
-    return "Referral";
-  }
-  if (source) {
-    if (SEARCH_ENGINES.test("." + source)) return "Organic Search";
-    if (AI_ASSISTANTS.test("." + source)) return "AI Assistant";
-    if (SOCIAL.test("." + source)) return "Organic Social";
-    if (source === "direct" || source === "(direct)") return "Direct";
-    return "Referral";
-  }
-  const referrerHost = host(input.referrer ?? null);
-  if (referrerHost) {
-    if (SEARCH_ENGINES.test("." + referrerHost)) return "Organic Search";
-    if (AI_ASSISTANTS.test("." + referrerHost)) return "AI Assistant";
-    if (SOCIAL.test("." + referrerHost)) return "Organic Social";
-    return "Referral";
-  }
-  return UNKNOWN;
-}
 
 /** 没有外部 ID 时用内容指纹兜底，让同一条询盘重复投递/重复导入不会变成两条。 */
 function fingerprint(siteId: string, input: LeadInput): string {
@@ -97,15 +56,6 @@ function normalizeDate(value: string | null): string {
   return Number.isNaN(parsed.getTime()) ? new Date().toISOString() : parsed.toISOString();
 }
 
-function normalizeStage(value: string | null, qualified: boolean): Stage {
-  const raw = (value ?? "").trim().toLowerCase();
-  if (!raw) return qualified ? "qualified" : "inquiry";
-  if (/lost|流失|丢单|关闭/.test(raw)) return "lost";
-  if (/order|ordered|下单|返单|成交|po\b/.test(raw)) return "ordered";
-  if (/quote|quoted|报价|议价/.test(raw)) return "quoted";
-  if (/qualified|mql|sql|有效|接受/.test(raw)) return "qualified";
-  return qualified ? "qualified" : "inquiry";
-}
 
 export type UpsertResult = { status: "created" | "updated"; leadId: string };
 
@@ -132,7 +82,7 @@ export function upsertLead(siteId: string, sourceSystem: string, input: LeadInpu
     text(input.utmSource), text(input.utmMedium), text(input.utmCampaign), text(input.utmTerm), text(input.utmContent),
     channel, text(input.keyword), text(input.productLine), text(input.owner),
     // 阶段已经推进到报价/下单，就一定是有效询盘 —— 否则漏斗会出现下一层比上一层还大。
-    stage, qualified || (STAGE_ORDER.get(stage) ?? -1) >= 1 ? 1 : 0,
+    stage, isQualified(stage, qualified) ? 1 : 0,
     input.estimatedAmount ?? null, text(input.currency)?.toUpperCase() ?? "USD", text(input.firstResponseAt) ? normalizeDate(text(input.firstResponseAt)) : null,
     input.raw === undefined ? null : JSON.stringify(input.raw).slice(0, 20000),
   ];
