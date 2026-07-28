@@ -44,6 +44,7 @@ export function initializeDatabase() { if(initialized) return; db.exec(`
  CREATE TABLE IF NOT EXISTS orders (id TEXT PRIMARY KEY,site_id TEXT NOT NULL,lead_id TEXT,external_id TEXT NOT NULL,order_no TEXT,customer_name TEXT,customer_email TEXT,amount REAL NOT NULL DEFAULT 0,currency TEXT NOT NULL DEFAULT 'USD',status TEXT NOT NULL,ordered_at TEXT NOT NULL,source_system TEXT NOT NULL,raw_json TEXT,imported_at TEXT NOT NULL,updated_at TEXT NOT NULL,UNIQUE(site_id,external_id),FOREIGN KEY(site_id) REFERENCES sites(id));
  CREATE INDEX IF NOT EXISTS idx_orders_site_date ON orders(site_id,ordered_at);
  CREATE TABLE IF NOT EXISTS data_import_runs (id TEXT PRIMARY KEY,site_id TEXT NOT NULL,kind TEXT NOT NULL,status TEXT NOT NULL,label TEXT,started_at TEXT NOT NULL,finished_at TEXT,total_rows INTEGER NOT NULL DEFAULT 0,created_rows INTEGER NOT NULL DEFAULT 0,updated_rows INTEGER NOT NULL DEFAULT 0,failed_rows INTEGER NOT NULL DEFAULT 0,error_report TEXT,FOREIGN KEY(site_id) REFERENCES sites(id));
+ CREATE TABLE IF NOT EXISTS alert_notifications (key TEXT PRIMARY KEY,channel TEXT NOT NULL,last_sent_at TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS alerts (id TEXT PRIMARY KEY,site_id TEXT NOT NULL,severity TEXT NOT NULL,message TEXT NOT NULL,created_at TEXT NOT NULL,resolved_at TEXT,FOREIGN KEY(site_id) REFERENCES sites(id));
  `);
  // 首次响应目标时长（小时）。超过它的询盘会进告警和周报待办。

@@ -20,7 +20,13 @@ async function syncConfiguredSites(scheduler: Scheduler) {
   scheduler.running = true;
   try {
     const sites = getSites().filter((site) => site.enabled && Boolean(site.ga4PropertyId && site.gscSiteUrl) && isDue(site.id));
+    if (!sites.length) return;
     await Promise.allSettled(sites.map((site) => syncSite(site.id)));
+    // 同步完再推告警：此时指标是最新的，判断才准。推送失败不能影响同步本身。
+    try {
+      const { pushAlerts } = await import("@/lib/notify");
+      await pushAlerts();
+    } catch { /* 推送是附加能力，静默降级 */ }
   } finally {
     scheduler.running = false;
   }
