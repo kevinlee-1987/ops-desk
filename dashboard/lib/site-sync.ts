@@ -37,16 +37,20 @@ async function runSiteSync(siteId: string): Promise<SiteSyncResult> {
   const gaRun = begin(site.id, "ga4");
   try {
     const ga = google.analyticsdata({ version: "v1beta", auth });
-    const [daily, page, channel, events] = await Promise.all([
+    const [daily, page, channel, events, country, source] = await Promise.all([
       ga.properties.runReport({ property: "properties/" + site.ga4_property_id, requestBody: { ...dates, dimensions: [{ name: "date" }], metrics: [{ name: "activeUsers" }, { name: "sessions" }, { name: "screenPageViews" }, { name: "engagementRate" }, { name: "conversions" }] } }),
       ga.properties.runReport({ property: "properties/" + site.ga4_property_id, requestBody: { ...dates, dimensions: [{ name: "date" }, { name: "pagePathPlusQueryString" }], metrics: [{ name: "activeUsers" }, { name: "sessions" }, { name: "screenPageViews" }, { name: "conversions" }], limit: "100000" } }),
       ga.properties.runReport({ property: "properties/" + site.ga4_property_id, requestBody: { ...dates, dimensions: [{ name: "date" }, { name: "sessionDefaultChannelGroup" }], metrics: [{ name: "activeUsers" }, { name: "sessions" }, { name: "conversions" }], limit: "100000" } }),
       ga.properties.runReport({ property: "properties/" + site.ga4_property_id, requestBody: { ...dates, dimensions: [{ name: "date" }, { name: "eventName" }], metrics: [{ name: "eventCount" }, { name: "activeUsers" }], limit: "100000" } }),
+      ga.properties.runReport({ property: "properties/" + site.ga4_property_id, requestBody: { ...dates, dimensions: [{ name: "date" }, { name: "country" }], metrics: [{ name: "activeUsers" }, { name: "sessions" }, { name: "conversions" }], limit: "100000" } }),
+      ga.properties.runReport({ property: "properties/" + site.ga4_property_id, requestBody: { ...dates, dimensions: [{ name: "date" }, { name: "sessionSource" }, { name: "sessionMedium" }], metrics: [{ name: "activeUsers" }, { name: "sessions" }, { name: "conversions" }], limit: "100000" } }),
     ]);
     const dailyRows = daily.data.rows ?? [];
     const pageRows = page.data.rows ?? [];
     const channelRows = channel.data.rows ?? [];
     const eventRows = events.data.rows ?? [];
+    const countryRows = country.data.rows ?? [];
+    const sourceRows = source.data.rows ?? [];
 
     const saveDaily = db.prepare("INSERT INTO ga_daily_metrics (site_id,date,users,sessions,page_views,engagement_rate,conversions) VALUES (?,?,?,?,?,?,?) ON CONFLICT(site_id,date) DO UPDATE SET users=excluded.users,sessions=excluded.sessions,page_views=excluded.page_views,engagement_rate=excluded.engagement_rate,conversions=excluded.conversions");
     for (const row of dailyRows) {
@@ -68,8 +72,18 @@ async function runSiteSync(siteId: string): Promise<SiteSyncResult> {
       const values = row.metricValues ?? [];
       saveEvent.run(site.id, day(row.dimensionValues?.[0]?.value ?? ""), row.dimensionValues?.[1]?.value ?? "(not set)", Number(values[0]?.value ?? 0), Number(values[1]?.value ?? 0));
     }
-    finish(gaRun, "success", dailyRows.length + pageRows.length + channelRows.length + eventRows.length, null);
-    messages.push("GA4: " + dailyRows.length + " daily, " + pageRows.length + " landing-page, " + channelRows.length + " channel rows, " + eventRows.length + " event rows");
+    const saveCountry = db.prepare("INSERT INTO ga_country_metrics (site_id,date,country,users,sessions,conversions) VALUES (?,?,?,?,?,?) ON CONFLICT(site_id,date,country) DO UPDATE SET users=excluded.users,sessions=excluded.sessions,conversions=excluded.conversions");
+    for (const row of countryRows) {
+      const values = row.metricValues ?? [];
+      saveCountry.run(site.id, day(row.dimensionValues?.[0]?.value ?? ""), row.dimensionValues?.[1]?.value ?? "(not set)", Number(values[0]?.value ?? 0), Number(values[1]?.value ?? 0), Number(values[2]?.value ?? 0));
+    }
+    const saveSource = db.prepare("INSERT INTO ga_source_metrics (site_id,date,source,medium,users,sessions,conversions) VALUES (?,?,?,?,?,?,?) ON CONFLICT(site_id,date,source,medium) DO UPDATE SET users=excluded.users,sessions=excluded.sessions,conversions=excluded.conversions");
+    for (const row of sourceRows) {
+      const values = row.metricValues ?? [];
+      saveSource.run(site.id, day(row.dimensionValues?.[0]?.value ?? ""), row.dimensionValues?.[1]?.value ?? "(direct)", row.dimensionValues?.[2]?.value ?? "(none)", Number(values[0]?.value ?? 0), Number(values[1]?.value ?? 0), Number(values[2]?.value ?? 0));
+    }
+    finish(gaRun, "success", dailyRows.length + pageRows.length + channelRows.length + eventRows.length + countryRows.length + sourceRows.length, null);
+    messages.push("GA4: " + dailyRows.length + " daily, " + pageRows.length + " landing-page, " + channelRows.length + " channel, " + eventRows.length + " event, " + countryRows.length + " country, " + sourceRows.length + " source rows");
   } catch (error) {
     success = false;
     const message = errorText(error);
@@ -93,25 +107,33 @@ async function runSiteSync(siteId: string): Promise<SiteSyncResult> {
 
     const saveQueryWindow = db.prepare("INSERT INTO gsc_query_window_metrics (site_id,snapshot_date,window_days,query,clicks,impressions,ctr,average_position) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(site_id,snapshot_date,window_days,query) DO UPDATE SET clicks=excluded.clicks,impressions=excluded.impressions,ctr=excluded.ctr,average_position=excluded.average_position");
     const savePageWindow = db.prepare("INSERT INTO gsc_page_window_metrics (site_id,snapshot_date,window_days,page_url,clicks,impressions,ctr,average_position) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(site_id,snapshot_date,window_days,page_url) DO UPDATE SET clicks=excluded.clicks,impressions=excluded.impressions,ctr=excluded.ctr,average_position=excluded.average_position");
+    // query 与 page 各自的总量之外，再拉一份 query×page 配对 —— 这是唯一能回答
+    // 「哪个页面在为哪个词排名」的数据，也是判断关键词同类相食的基础。
+    const saveQueryPage = db.prepare("INSERT INTO gsc_query_page_metrics (site_id,snapshot_date,window_days,query,page_url,clicks,impressions,ctr,average_position) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(site_id,snapshot_date,window_days,query,page_url) DO UPDATE SET clicks=excluded.clicks,impressions=excluded.impressions,ctr=excluded.ctr,average_position=excluded.average_position");
     let queryCount = 0;
     let pageCount = 0;
+    let pairCount = 0;
     for (const windowDays of [7, 28, 90]) {
       const start = new Date(end);
       start.setDate(start.getDate() - (windowDays - 1));
-      const [queries, pages] = await Promise.all([
+      const [queries, pages, pairs] = await Promise.all([
         gsc.searchanalytics.query({ siteUrl: site.gsc_site_url, requestBody: { startDate: format(start), endDate: snapshotDate, dimensions: ["query"], rowLimit: 25000 } }),
         gsc.searchanalytics.query({ siteUrl: site.gsc_site_url, requestBody: { startDate: format(start), endDate: snapshotDate, dimensions: ["page"], rowLimit: 25000 } }),
+        gsc.searchanalytics.query({ siteUrl: site.gsc_site_url, requestBody: { startDate: format(start), endDate: snapshotDate, dimensions: ["query", "page"], rowLimit: 25000 } }),
       ]);
       const queryRows = queries.data.rows ?? [];
       const pageRows = pages.data.rows ?? [];
+      const pairRows = pairs.data.rows ?? [];
       for (const row of queryRows) saveQueryWindow.run(site.id, snapshotDate, windowDays, row.keys?.[0] ?? "(not set)", Number(row.clicks ?? 0), Number(row.impressions ?? 0), Number(row.ctr ?? 0), Number(row.position ?? 0));
       for (const row of pageRows) savePageWindow.run(site.id, snapshotDate, windowDays, row.keys?.[0] ?? "", Number(row.clicks ?? 0), Number(row.impressions ?? 0), Number(row.ctr ?? 0), Number(row.position ?? 0));
+      for (const row of pairRows) saveQueryPage.run(site.id, snapshotDate, windowDays, row.keys?.[0] ?? "(not set)", row.keys?.[1] ?? "", Number(row.clicks ?? 0), Number(row.impressions ?? 0), Number(row.ctr ?? 0), Number(row.position ?? 0));
       queryCount += queryRows.length;
       pageCount += pageRows.length;
+      pairCount += pairRows.length;
     }
 
-    finish(gscRun, "success", dailyRows.length + queryCount + pageCount, null);
-    messages.push("Search Console: " + dailyRows.length + " daily, " + queryCount + " keyword, " + pageCount + " landing-page rows across 7/28/90 days");
+    finish(gscRun, "success", dailyRows.length + queryCount + pageCount + pairCount, null);
+    messages.push("Search Console: " + dailyRows.length + " daily, " + queryCount + " keyword, " + pageCount + " landing-page, " + pairCount + " keyword-page rows across 7/28/90 days");
   } catch (error) {
     success = false;
     const message = errorText(error);
