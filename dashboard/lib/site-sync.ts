@@ -46,7 +46,7 @@ async function runSiteSync(siteId: string): Promise<SiteSyncResult> {
       ga.properties.runReport({ property: "properties/" + site.ga4_property_id, requestBody: { ...dates, dimensions: [{ name: "date" }, { name: "pagePathPlusQueryString" }], metrics: [{ name: "activeUsers" }, { name: "sessions" }, { name: "screenPageViews" }, { name: "conversions" }], limit: "100000" } }),
       ga.properties.runReport({ property: "properties/" + site.ga4_property_id, requestBody: { ...dates, dimensions: [{ name: "date" }, { name: "sessionDefaultChannelGroup" }], metrics: [{ name: "activeUsers" }, { name: "sessions" }, { name: "conversions" }], limit: "100000" } }),
       ga.properties.runReport({ property: "properties/" + site.ga4_property_id, requestBody: { ...dates, dimensions: [{ name: "date" }, { name: "eventName" }], metrics: [{ name: "eventCount" }, { name: "activeUsers" }], limit: "100000" } }),
-      ga.properties.runReport({ property: "properties/" + site.ga4_property_id, requestBody: { ...dates, dimensions: [{ name: "date" }, { name: "country" }], metrics: [{ name: "activeUsers" }, { name: "sessions" }, { name: "conversions" }], limit: "100000" } }),
+      ga.properties.runReport({ property: "properties/" + site.ga4_property_id, requestBody: { ...dates, dimensions: [{ name: "date" }, { name: "country" }, { name: "continent" }], metrics: [{ name: "activeUsers" }, { name: "sessions" }, { name: "conversions" }], limit: "100000" } }),
       ga.properties.runReport({ property: "properties/" + site.ga4_property_id, requestBody: { ...dates, dimensions: [{ name: "date" }, { name: "sessionSource" }, { name: "sessionMedium" }], metrics: [{ name: "activeUsers" }, { name: "sessions" }, { name: "conversions" }], limit: "100000" } }),
       ga.properties.runReport({ property: "properties/" + site.ga4_property_id, requestBody: { ...dates, dimensions: [{ name: "date" }, { name: "deviceCategory" }], metrics: [{ name: "activeUsers" }, { name: "sessions" }, { name: "conversions" }], limit: "100000" } }),
     ]);
@@ -78,10 +78,10 @@ async function runSiteSync(siteId: string): Promise<SiteSyncResult> {
       const values = row.metricValues ?? [];
       saveEvent.run(site.id, day(row.dimensionValues?.[0]?.value ?? ""), row.dimensionValues?.[1]?.value ?? "(not set)", Number(values[0]?.value ?? 0), Number(values[1]?.value ?? 0));
     }
-    const saveCountry = db.prepare("INSERT INTO ga_country_metrics (site_id,date,country,users,sessions,conversions) VALUES (?,?,?,?,?,?) ON CONFLICT(site_id,date,country) DO UPDATE SET users=excluded.users,sessions=excluded.sessions,conversions=excluded.conversions");
+    const saveCountry = db.prepare("INSERT INTO ga_country_metrics (site_id,date,country,continent,users,sessions,conversions) VALUES (?,?,?,?,?,?,?) ON CONFLICT(site_id,date,country) DO UPDATE SET continent=excluded.continent,users=excluded.users,sessions=excluded.sessions,conversions=excluded.conversions");
     for (const row of countryRows) {
       const values = row.metricValues ?? [];
-      saveCountry.run(site.id, day(row.dimensionValues?.[0]?.value ?? ""), row.dimensionValues?.[1]?.value ?? "(not set)", Number(values[0]?.value ?? 0), Number(values[1]?.value ?? 0), Number(values[2]?.value ?? 0));
+      saveCountry.run(site.id, day(row.dimensionValues?.[0]?.value ?? ""), row.dimensionValues?.[1]?.value ?? "(not set)", row.dimensionValues?.[2]?.value ?? null, Number(values[0]?.value ?? 0), Number(values[1]?.value ?? 0), Number(values[2]?.value ?? 0));
     }
     const saveSource = db.prepare("INSERT INTO ga_source_metrics (site_id,date,source,medium,users,sessions,conversions) VALUES (?,?,?,?,?,?,?) ON CONFLICT(site_id,date,source,medium) DO UPDATE SET users=excluded.users,sessions=excluded.sessions,conversions=excluded.conversions");
     for (const row of sourceRows) {

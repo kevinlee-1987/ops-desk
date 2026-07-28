@@ -49,5 +49,8 @@ export function initializeDatabase() { if(initialized) return; db.exec(`
  `);
  // 首次响应目标时长（小时）。超过它的询盘会进告警和周报待办。
  addColumn("sites", "response_sla_hours", "INTEGER NOT NULL DEFAULT 24");
+ // 大洲跟着国家一起存，让目标市场能按「欧洲」这种区域设置。
+ // GA4 Data API 只有 continent，没有 subContinent —— 次区域靠国家清单展开。
+ addColumn("ga_country_metrics", "continent", "TEXT");
  initialized=true; }
 export default db;

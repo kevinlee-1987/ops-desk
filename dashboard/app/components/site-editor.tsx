@@ -10,7 +10,7 @@ const FIELDS = [
   { key: "domain", zh: "域名", en: "Domain", hint: ["不带 https://，例如 example.com", "Without https://, e.g. example.com"] },
   { key: "ga4PropertyId", zh: "GA4 Property ID", en: "GA4 Property ID", hint: ["纯数字媒体资源 ID，不是 G- 开头的衡量 ID", "The numeric property ID, not the G- measurement ID"] },
   { key: "gscSiteUrl", zh: "Search Console 资源", en: "Search Console property", hint: ["域名资源填 sc-domain:example.com", "Use sc-domain:example.com for a domain property"] },
-  { key: "targetCountry", zh: "目标市场", en: "Target market", hint: ["与 GA4 的国家名一致，例如 United States", "Must match the GA4 country name, e.g. United States"] },
+  { key: "targetCountry", zh: "目标市场", en: "Target market", hint: ["可填国家或区域，多个用逗号分隔。国家名要和 GA4 一致（United States）；区域可写「北美」「欧洲」「东南亚」，按 GA4 的大洲/次大洲判断。", "Countries or regions, comma separated. Country names must match GA4 (United States); regions such as North America or Europe are matched on GA4 continent / sub-continent."] },
   { key: "currency", zh: "货币", en: "Currency", hint: ["三位代码，例如 USD", "Three-letter code, e.g. USD"] },
   { key: "timezone", zh: "时区", en: "Timezone", hint: ["填 GA4 属性里设的那个时区（IANA 名，如 America/Los_Angeles），不是你所在的时区。两边不一致会让统计窗口切错天。", "Must match the GA4 property timezone (IANA name, e.g. America/Los_Angeles), not your own. A mismatch cuts the reporting windows on the wrong days."] },
   { key: "language", zh: "语言", en: "Language", hint: ["例如 en", "e.g. en"] },

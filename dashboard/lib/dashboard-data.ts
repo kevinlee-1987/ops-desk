@@ -2,6 +2,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import db, { initializeDatabase } from "@/lib/db";
 import { isValidTimeZone, windowStart } from "@/lib/dates";
+import { matchesTarget, parseTargets } from "@/lib/target-market";
 import type { Alert, DailyTrend, DashboardSnapshot, EventBreakdown, QueryPagePair, RankMover, SeoBreakdown, Site, SiteCard, SiteSyncStatus, TrafficBreakdown } from "@/lib/types";
 
 export type DateRangeDays = 7 | 28 | 90;
@@ -190,9 +191,12 @@ export function getDashboardSnapshot(siteId?: string, requestedDays?: number): D
     : [];
 
   // 国家：标出是否命中站点配置的目标市场，用来判断流量质量而不只是流量大小。
-  const targetCountries = new Set(scopedSites.map((site) => site.targetCountry).filter(Boolean));
-  const countries = (db.prepare("SELECT country AS label,SUM(users) AS users,SUM(sessions) AS sessions,SUM(conversions) AS conversions FROM ga_country_metrics WHERE date>=? AND site_id IN (" + marks + ") GROUP BY country ORDER BY users DESC LIMIT 12").all(rangeStart, ...ids) as Array<{ label: string; users: number; sessions: number; conversions: number }>)
-    .map((row) => ({ label: String(row.label), users: Number(row.users), sessions: Number(row.sessions), conversions: Number(row.conversions), isTarget: targetCountries.has(String(row.label)) }));
+  // 目标市场可以写国家，也可以写「北美」「欧洲」这类区域，多个用逗号分隔。
+  // 区域靠 GA4 的 continent / subContinent 判断，不自己维护国家清单。
+  const targets = Array.from(new Set(scopedSites.flatMap((site) => parseTargets(site.targetCountry))));
+  const countries = (db.prepare("SELECT country AS label,MAX(continent) AS continent,SUM(users) AS users,SUM(sessions) AS sessions,SUM(conversions) AS conversions FROM ga_country_metrics WHERE date>=? AND site_id IN (" + marks + ") GROUP BY country ORDER BY users DESC LIMIT 12").all(rangeStart, ...ids) as Array<{ label: string; continent: string | null; users: number; sessions: number; conversions: number }>)
+    .map((row) => ({ label: String(row.label), users: Number(row.users), sessions: Number(row.sessions), conversions: Number(row.conversions),
+      isTarget: matchesTarget({ country: String(row.label), continent: row.continent }, targets) }));
 
   // 来源明细：渠道大类之下的一层，例如把 "AI Assistant" 拆成 chatgpt.com / perplexity.ai。
   const sources = (db.prepare("SELECT source,medium,SUM(users) AS users,SUM(sessions) AS sessions,SUM(conversions) AS conversions FROM ga_source_metrics WHERE date>=? AND site_id IN (" + marks + ") GROUP BY source,medium ORDER BY users DESC LIMIT 15").all(rangeStart, ...ids) as Array<{ source: string; medium: string; users: number; sessions: number; conversions: number }>)
@@ -321,8 +325,8 @@ export function getDashboardSnapshot(siteId?: string, requestedDays?: number): D
   // 目标市场占比过低 —— 流量不小但没打到目标客户，比总量下滑更值得先看
   const targetUsers = countries.filter((row) => row.isTarget).reduce((total, row) => total + row.users, 0);
   const allUsers = countries.reduce((total, row) => total + row.users, 0);
-  if (targetCountries.size > 0 && allUsers >= 30 && targetUsers / allUsers < 0.5) {
-    add("off-target", "warning", "目标市场（" + Array.from(targetCountries).join("、") + "）只占 " + Math.round((targetUsers / allUsers) * 100) + "% 的用户，其余流量来自非目标地区。");
+  if (targets.length > 0 && allUsers >= 30 && targetUsers / allUsers < 0.5) {
+    add("off-target", "warning", "目标市场（" + targets.join("、") + "）只占 " + Math.round((targetUsers / allUsers) * 100) + "% 的用户，其余流量来自非目标地区。");
   }
 
   // 同类相食：同一个词 3 个以上页面在争，权重被分散
