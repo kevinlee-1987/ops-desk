@@ -23,6 +23,8 @@ export function initializeDatabase() { if(initialized) return; db.exec(`
  CREATE TABLE IF NOT EXISTS gsc_query_window_metrics (site_id TEXT NOT NULL,snapshot_date TEXT NOT NULL,window_days INTEGER NOT NULL,query TEXT NOT NULL,clicks INTEGER NOT NULL,impressions INTEGER NOT NULL,ctr REAL NOT NULL,average_position REAL NOT NULL,PRIMARY KEY(site_id,snapshot_date,window_days,query));
  CREATE TABLE IF NOT EXISTS gsc_page_window_metrics (site_id TEXT NOT NULL,snapshot_date TEXT NOT NULL,window_days INTEGER NOT NULL,page_url TEXT NOT NULL,clicks INTEGER NOT NULL,impressions INTEGER NOT NULL,ctr REAL NOT NULL,average_position REAL NOT NULL,PRIMARY KEY(site_id,snapshot_date,window_days,page_url));
  CREATE TABLE IF NOT EXISTS gsc_query_page_metrics (site_id TEXT NOT NULL,snapshot_date TEXT NOT NULL,window_days INTEGER NOT NULL,query TEXT NOT NULL,page_url TEXT NOT NULL,clicks INTEGER NOT NULL,impressions INTEGER NOT NULL,ctr REAL NOT NULL,average_position REAL NOT NULL,PRIMARY KEY(site_id,snapshot_date,window_days,query,page_url));
+ CREATE TABLE IF NOT EXISTS url_inspections (site_id TEXT NOT NULL,url TEXT NOT NULL,verdict TEXT NOT NULL,coverage_state TEXT NOT NULL,robots_txt_state TEXT NOT NULL,indexing_state TEXT NOT NULL,last_crawl_time TEXT,google_canonical TEXT,checked_at TEXT NOT NULL,PRIMARY KEY(site_id,url));
+ CREATE TABLE IF NOT EXISTS sitemap_status (site_id TEXT NOT NULL,path TEXT NOT NULL,submitted INTEGER NOT NULL,last_downloaded TEXT,checked_at TEXT NOT NULL,PRIMARY KEY(site_id,path));
  CREATE TABLE IF NOT EXISTS alerts (id TEXT PRIMARY KEY,site_id TEXT NOT NULL,severity TEXT NOT NULL,message TEXT NOT NULL,created_at TEXT NOT NULL,resolved_at TEXT,FOREIGN KEY(site_id) REFERENCES sites(id));
  `); initialized=true; }
 export default db;

@@ -1,7 +1,7 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import db, { initializeDatabase } from "@/lib/db";
-import type { Alert, DailyTrend, DashboardSnapshot, EventBreakdown, QueryPagePair, SeoBreakdown, Site, TrafficBreakdown } from "@/lib/types";
+import type { Alert, DailyTrend, DashboardSnapshot, EventBreakdown, QueryPagePair, RankMover, SeoBreakdown, Site, TrafficBreakdown } from "@/lib/types";
 
 export type DateRangeDays = 7 | 28 | 90;
 const validDays = new Set<number>([7, 28, 90]);
@@ -140,6 +140,25 @@ export function getDashboardSnapshot(siteId?: string, requestedDays?: number): D
   for (const row of pairRows) perQuery.set(row.query, [...(perQuery.get(row.query) ?? []), row]);
   const cannibalized = Array.from(perQuery.values()).filter((rows) => rows.length > 1).flat().sort((a, b) => b.impressions - a.impressions).slice(0, 20);
 
+  // 索引覆盖：sitemap 提交量 vs 实际确认收录。inspected < submitted 是正常的，
+  // 因为 URL Inspection 是每轮同步查一批、轮换推进的。
+  const submitted = Number((db.prepare("SELECT COALESCE(SUM(submitted),0) AS value FROM sitemap_status WHERE site_id IN (" + marks + ")").get(...ids) as { value: number }).value);
+  const inspectionRows = db.prepare("SELECT url,coverage_state AS coverageState,verdict FROM url_inspections WHERE site_id IN (" + marks + ")").all(...ids) as Array<{ url: string; coverageState: string; verdict: string }>;
+  const notIndexed = inspectionRows.filter((row) => row.verdict !== "PASS").map((row) => ({ url: String(row.url), coverageState: String(row.coverageState) }));
+  const indexCoverage = { submitted, inspected: inspectionRows.length, indexed: inspectionRows.length - notIndexed.length, notIndexed: notIndexed.slice(0, 20) };
+
+  // 排名变化：对比最近两个快照。position 变小 = 排名上升，所以 delta<0 是好事。
+  const snapshotDates = (db.prepare("SELECT DISTINCT snapshot_date AS date FROM gsc_query_window_metrics WHERE window_days=? AND site_id IN (" + marks + ") ORDER BY snapshot_date DESC LIMIT 2").all(rangeDays, ...ids) as Array<{ date: string }>).map((row) => row.date);
+  let risers: RankMover[] = [];
+  let fallers: RankMover[] = [];
+  if (snapshotDates.length === 2) {
+    const movers = (db.prepare("SELECT c.query,SUM(c.impressions) AS impressions,SUM(c.clicks) AS clicks,SUM(c.average_position*c.impressions)/NULLIF(SUM(c.impressions),0) AS position,SUM(p.average_position*p.impressions)/NULLIF(SUM(p.impressions),0) AS previousPosition FROM gsc_query_window_metrics c JOIN gsc_query_window_metrics p ON p.site_id=c.site_id AND p.query=c.query AND p.window_days=c.window_days AND p.snapshot_date=? WHERE c.snapshot_date=? AND c.window_days=? AND c.site_id IN (" + marks + ") GROUP BY c.query HAVING SUM(c.impressions)>=3 AND SUM(p.impressions)>0").all(snapshotDates[1], snapshotDates[0], rangeDays, ...ids) as RankMover[])
+      .map((row) => ({ query: String(row.query), position: Number(row.position), previousPosition: Number(row.previousPosition), delta: Number(row.position) - Number(row.previousPosition), impressions: Number(row.impressions), clicks: Number(row.clicks) }))
+      .filter((row) => Math.abs(row.delta) >= 1);
+    risers = movers.filter((row) => row.delta < 0).sort((a, b) => a.delta - b.delta).slice(0, 10);
+    fallers = movers.filter((row) => row.delta > 0).sort((a, b) => b.delta - a.delta).slice(0, 10);
+  }
+
   const hasData = users28 > 0 || clicks28 > 0;
   const configured = scopedSites.some((site) => site.ga4PropertyId && site.gscSiteUrl);
 
@@ -169,6 +188,11 @@ export function getDashboardSnapshot(siteId?: string, requestedDays?: number): D
   }
 
   // 同类相食：同一个词 3 个以上页面在争，权重被分散
+  // 抽查里未收录占比过高 —— 未收录的页面永远不会带来自然流量
+  if (indexCoverage.inspected >= 10 && indexCoverage.notIndexed.length / indexCoverage.inspected > 0.3) {
+    add("index-coverage", "warning", "已抽查的 " + indexCoverage.inspected + " 个页面里有 " + indexCoverage.notIndexed.length + " 个未被收录（" + Math.round(indexCoverage.notIndexed.length / indexCoverage.inspected * 100) + "%）。见 SEO 页。");
+  }
+
   const heavy = Array.from(perQuery.entries()).filter(([, rows]) => rows.length >= 3).sort((a, b) => b[1].length - a[1].length);
   if (heavy.length) add("cannibalization", "warning", "有 " + heavy.length + " 个搜索词被多个页面同时争排名，最严重的是「" + heavy[0][0] + "」（" + heavy[0][1].length + " 个页面）。见 SEO 页。");
   return {
@@ -185,6 +209,9 @@ export function getDashboardSnapshot(siteId?: string, requestedDays?: number): D
     countries,
     sources,
     queryPages,
+    indexCoverage,
+    risers,
+    fallers,
     cannibalized,
     alerts,
     dataState: hasData ? "connected" : "waiting_for_connection",

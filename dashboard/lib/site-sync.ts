@@ -4,14 +4,18 @@ import { randomUUID } from "node:crypto";
 import { google } from "googleapis";
 import db, { initializeDatabase } from "@/lib/db";
 
-type SiteRow = { id: string; ga4_property_id: string | null; gsc_site_url: string | null };
+type SiteRow = { id: string; domain: string; ga4_property_id: string | null; gsc_site_url: string | null };
+/** URL Inspection 配额是每属性 2000 次/天，且每次约 1 秒。每轮只查一批最久没查的，
+ *  多轮之后自然覆盖全站；这样单次同步耗时可控，也不会撞配额。 */
+const INSPECT_BATCH = 40;
+const INSPECT_CONCURRENCY = 4;
 export type SiteSyncResult = { status: "success" | "partial_failure" | "needs_configuration" | "not_found"; message: string };
 
 const locks = new Map<string, Promise<SiteSyncResult>>();
 const day = (value: string) => value.length === 8 ? value.slice(0, 4) + "-" + value.slice(4, 6) + "-" + value.slice(6, 8) : value;
 const errorText = (error: unknown) => error instanceof Error ? error.message.slice(0, 500) : "Google API request failed.";
 
-function begin(siteId: string, source: "ga4" | "gsc") {
+function begin(siteId: string, source: "ga4" | "gsc" | "inspection") {
   const id = randomUUID();
   db.prepare("INSERT INTO sync_runs (id,site_id,source,status,started_at) VALUES (?,?,?,?,?)").run(id, siteId, source, "running", new Date().toISOString());
   return id;
@@ -23,7 +27,7 @@ function finish(id: string, status: "success" | "failed", records: number, error
 
 async function runSiteSync(siteId: string): Promise<SiteSyncResult> {
   initializeDatabase();
-  const site = db.prepare("SELECT id,ga4_property_id,gsc_site_url FROM sites WHERE id=?").get(siteId) as SiteRow | undefined;
+  const site = db.prepare("SELECT id,domain,ga4_property_id,gsc_site_url FROM sites WHERE id=?").get(siteId) as SiteRow | undefined;
   if (!site) return { status: "not_found", message: "Site not found." };
   if (!site.ga4_property_id || !site.gsc_site_url || !process.env.GOOGLE_APPLICATION_CREDENTIALS) {
     return { status: "needs_configuration", message: "Please add both property identifiers and local Google credentials." };
@@ -139,6 +143,55 @@ async function runSiteSync(siteId: string): Promise<SiteSyncResult> {
     const message = errorText(error);
     finish(gscRun, "failed", 0, message);
     messages.push("Search Console failed: " + message);
+  }
+
+  const inspectRun = begin(site.id, "inspection");
+  try {
+    const gsc = google.searchconsole({ version: "v1", auth });
+    const now = new Date().toISOString();
+
+    const sitemaps = await gsc.sitemaps.list({ siteUrl: site.gsc_site_url });
+    const saveSitemap = db.prepare("INSERT INTO sitemap_status (site_id,path,submitted,last_downloaded,checked_at) VALUES (?,?,?,?,?) ON CONFLICT(site_id,path) DO UPDATE SET submitted=excluded.submitted,last_downloaded=excluded.last_downloaded,checked_at=excluded.checked_at");
+    let submittedTotal = 0;
+    for (const entry of sitemaps.data.sitemap ?? []) {
+      // contents[].indexed 已被 Google 废弃（恒为 0），只取 submitted，真实收录靠逐个 inspect。
+      const submitted = (entry.contents ?? []).reduce((total, item) => total + Number(item.submitted ?? 0), 0);
+      submittedTotal += submitted;
+      saveSitemap.run(site.id, entry.path ?? "", submitted, entry.lastDownloaded ?? null, now);
+    }
+
+    // 候选 URL：GSC 里有展现的页面（已被搜索看到）+ GA4 里有访问的页面（可能还没被收录）。
+    // 后者正是最需要确认索引状态的那批。
+    const gscUrls = (db.prepare("SELECT DISTINCT page_url AS url FROM gsc_page_window_metrics WHERE site_id=?").all(site.id) as Array<{ url: string }>).map((row) => row.url);
+    const origin = gscUrls[0] ? new URL(gscUrls[0]).origin : "https://" + site.domain;
+    const gaUrls = (db.prepare("SELECT DISTINCT page_path AS path FROM ga_page_metrics WHERE site_id=?").all(site.id) as Array<{ path: string }>)
+      .map((row) => row.path.startsWith("http") ? row.path : origin + (row.path.startsWith("/") ? row.path : "/" + row.path));
+    const candidates = Array.from(new Set([...gscUrls, ...gaUrls])).filter((url) => url.startsWith("http"));
+
+    const checked = new Map((db.prepare("SELECT url,checked_at FROM url_inspections WHERE site_id=?").all(site.id) as Array<{ url: string; checked_at: string }>).map((row) => [row.url, row.checked_at]));
+    const queue = candidates.sort((a, b) => (checked.get(a) ?? "").localeCompare(checked.get(b) ?? "")).slice(0, INSPECT_BATCH);
+
+    const saveInspection = db.prepare("INSERT INTO url_inspections (site_id,url,verdict,coverage_state,robots_txt_state,indexing_state,last_crawl_time,google_canonical,checked_at) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(site_id,url) DO UPDATE SET verdict=excluded.verdict,coverage_state=excluded.coverage_state,robots_txt_state=excluded.robots_txt_state,indexing_state=excluded.indexing_state,last_crawl_time=excluded.last_crawl_time,google_canonical=excluded.google_canonical,checked_at=excluded.checked_at");
+    let inspected = 0;
+    let failedUrls = 0;
+    for (let offset = 0; offset < queue.length; offset += INSPECT_CONCURRENCY) {
+      const batch = queue.slice(offset, offset + INSPECT_CONCURRENCY);
+      const results = await Promise.allSettled(batch.map((url) => gsc.urlInspection.index.inspect({ requestBody: { inspectionUrl: url, siteUrl: site.gsc_site_url as string } })));
+      results.forEach((result, index) => {
+        if (result.status !== "fulfilled") { failedUrls += 1; return; }
+        const status = result.value.data.inspectionResult?.indexStatusResult ?? {};
+        saveInspection.run(site.id, batch[index], status.verdict ?? "UNKNOWN", status.coverageState ?? "Unknown", status.robotsTxtState ?? "UNKNOWN", status.indexingState ?? "UNKNOWN", status.lastCrawlTime ?? null, status.googleCanonical ?? null, now);
+        inspected += 1;
+      });
+    }
+
+    finish(inspectRun, "success", inspected, failedUrls ? failedUrls + " URL inspections failed" : null);
+    messages.push("Index: sitemap " + submittedTotal + " submitted, " + inspected + "/" + candidates.length + " URLs inspected this round");
+  } catch (error) {
+    // 索引检查失败不影响 GA4/GSC 的同步结论 —— 它是附加信息，不是核心指标。
+    const message = errorText(error);
+    finish(inspectRun, "failed", 0, message);
+    messages.push("Index check failed: " + message);
   }
 
   return { status: success ? "success" : "partial_failure", message: messages.join(" / ") };
