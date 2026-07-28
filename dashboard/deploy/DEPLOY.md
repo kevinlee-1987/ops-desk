@@ -177,11 +177,14 @@ sudo tailscale serve --bg 32100
 > ⚠️ 只能用 `serve`，**绝不能用 `funnel`**。funnel 会把服务放到公网 ——
 > 这个面板的 7 个 API 全部无鉴权，一放就是裸奔。
 
-## 6.5 询盘 webhook 的公网入口
+## 6.5 询盘 webhook 的公网入口（当前未启用）
+
+> **现在不需要这一节。** 询盘改为从 Reacho-AI CRM 拉取，网站表单不再直连面板，
+> 这条公网入口已经撤掉 —— 不用的写入口没必要开着。下面的内容保留，是为了将来
+> 真要接托管表单服务时不用重新摸索一遍。
 
 面板整体不对公网开放，但 Formspree 这类托管表单服务在公网上，够不到 tailnet。
-所以单独放出 `/api/webhooks/` 这一条路径 —— 配置见 `deploy/nginx-webhook.conf`，
-已经部署在 `kevinai-studio.com` 上。
+需要时可以单独放出 `/api/webhooks/` 这一条路径，配置见 `deploy/nginx-webhook.conf`。
 
 对外地址：
 
