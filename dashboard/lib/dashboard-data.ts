@@ -78,7 +78,13 @@ export function getDashboardSnapshot(siteId?: string, requestedDays?: number): D
   // 询盘 = GA4 generate_lead 的人数（按人算，不按提交次数算）。
   // 注意：ga_event_metrics 只有每日粒度，这里是把每天的 users 相加，
   // 同一个人在窗口内多天提交会被重复计入 —— 是上界，不是窗口内去重人数。
-  const leads7 = Number((db.prepare("SELECT COALESCE(SUM(users),0) AS value FROM ga_event_metrics WHERE event_name=? AND date>=? AND site_id IN (" + marks + ")").get("generate_lead", start7, ...ids) as { value: number }).value);
+  const gaLeads7 = Number((db.prepare("SELECT COALESCE(SUM(users),0) AS value FROM ga_event_metrics WHERE event_name=? AND date>=? AND site_id IN (" + marks + ")").get("generate_lead", start7, ...ids) as { value: number }).value);
+  // 真实询盘记录优先于 GA4 事件：leads 表里是有主体、有归因、可下钻的线索，
+  // GA4 generate_lead 只是提交次数的近似。没有导入任何线索时才回退到 GA4，并在 UI 标明口径。
+  const realLeads = (from: string, to?: string) => Number((db.prepare("SELECT COUNT(*) AS value FROM leads WHERE site_id IN (" + marks + ") AND created_at>=?" + (to ? " AND created_at<?" : "")).get(...ids, from, ...(to ? [to] : [])) as { value: number }).value);
+  const hasLeadRecords = Number((db.prepare("SELECT COUNT(*) AS value FROM leads WHERE site_id IN (" + marks + ")").get(...ids) as { value: number }).value) > 0;
+  const leadsSource: "leads" | "ga4" = hasLeadRecords ? "leads" : "ga4";
+  const leads7 = hasLeadRecords ? realLeads(start7 + "T00:00:00.000Z") : gaLeads7;
 
   // 上一等长周期：当期是 [start7, 今天]，上期就是 [start14, start7)。
   // 页面顶部一直写着「与上一等长周期对比」，这里把它真正算出来。
@@ -89,10 +95,17 @@ export function getDashboardSnapshot(siteId?: string, requestedDays?: number): D
   const prevUsers28 = sumBetween("ga_daily_metrics", "users", start56, start28);
   const prevClicks7 = sumBetween("gsc_daily_metrics", "clicks", start14, start7);
   const prevClicks28 = sumBetween("gsc_daily_metrics", "clicks", start56, start28);
-  const prevLeads7 = Number((db.prepare("SELECT COALESCE(SUM(users),0) AS value FROM ga_event_metrics WHERE event_name=? AND date>=? AND date<? AND site_id IN (" + marks + ")").get("generate_lead", start14, start7, ...ids) as { value: number }).value);
+  const prevLeads7 = hasLeadRecords
+    ? realLeads(start14 + "T00:00:00.000Z", start7 + "T00:00:00.000Z")
+    : Number((db.prepare("SELECT COALESCE(SUM(users),0) AS value FROM ga_event_metrics WHERE event_name=? AND date>=? AND date<? AND site_id IN (" + marks + ")").get("generate_lead", start14, start7, ...ids) as { value: number }).value);
+  // 订单金额只统计站点本币，其他币种在漏斗页按币种单列，不在这里凭空换算。
+  const siteCurrency = scopedSites[0]?.currency ?? "USD";
+  const orderAmount = (from: string, to?: string) => Number((db.prepare("SELECT COALESCE(SUM(amount),0) AS value FROM orders WHERE site_id IN (" + marks + ") AND currency=? AND ordered_at>=?" + (to ? " AND ordered_at<?" : "")).get(...ids, siteCurrency, from, ...(to ? [to] : [])) as { value: number }).value);
+  const orderAmount7 = orderAmount(start7 + "T00:00:00.000Z");
+  const prevOrderAmount7 = orderAmount(start14 + "T00:00:00.000Z", start7 + "T00:00:00.000Z");
   // 上期为 0 时百分比没有意义，返回 null 让 UI 显示「—」而不是 +∞ 或 +100%。
   const delta = (current: number, previous: number) => previous > 0 ? (current - previous) / previous : null;
-  const deltas = { users7d: delta(users7, prevUsers7), users28d: delta(users28, prevUsers28), clicks7d: delta(clicks7, prevClicks7), clicks28d: delta(clicks28, prevClicks28), leads7d: delta(leads7, prevLeads7), orderAmount7d: null };
+  const deltas = { users7d: delta(users7, prevUsers7), users28d: delta(users28, prevUsers28), clicks7d: delta(clicks7, prevClicks7), clicks28d: delta(clicks28, prevClicks28), leads7d: delta(leads7, prevLeads7), orderAmount7d: delta(orderAmount7, prevOrderAmount7) };
 
   const gaTrend = (db.prepare("SELECT date,users FROM ga_daily_metrics WHERE date>=? AND site_id IN (" + marks + ") ORDER BY date").all(rangeStart, ...ids) as Array<{ date: string; users: number }>).map((row) => ({ date: String(row.date), users: Number(row.users) }));
   const gscTrend = (db.prepare("SELECT date,clicks FROM gsc_daily_metrics WHERE date>=? AND site_id IN (" + marks + ") ORDER BY date").all(rangeStart, ...ids) as Array<{ date: string; clicks: number }>).map((row) => ({ date: String(row.date), clicks: Number(row.clicks) }));
@@ -261,7 +274,9 @@ export function getDashboardSnapshot(siteId?: string, requestedDays?: number): D
   return {
     sites,
     rangeDays,
-    totals: { users7d: users7, users28d: users28, clicks7d: clicks7, clicks28d: clicks28, leads7d: leads7, orderAmount7d: 0 },
+    totals: { users7d: users7, users28d: users28, clicks7d: clicks7, clicks28d: clicks28, leads7d: leads7, orderAmount7d: orderAmount7 },
+    leadsSource,
+    currency: siteCurrency,
     deltas,
     trafficTrend,
     trafficSources,
