@@ -21,7 +21,7 @@ export async function POST(request: Request) {
   if (!name || !domain) return NextResponse.json({ error: "Site name and domain are required." }, { status: 400 });
   if (!/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(domain)) return NextResponse.json({ error: "Enter a valid domain, for example example.com." }, { status: 400 });
   try {
-    const site = addSite({ name, domain, ga4PropertyId, gscSiteUrl, currency: "USD", timezone: "Asia/Shanghai", targetCountry: "", language: "en", enabled: true });
+    const site = addSite({ name, domain, ga4PropertyId, gscSiteUrl, currency: "USD", timezone: "Asia/Shanghai", targetCountry: "", language: "en", enabled: true, responseSlaHours: 24 });
     return NextResponse.json({ site }, { status: 201 });
   } catch {
     return NextResponse.json({ error: "This domain already exists." }, { status: 409 });

@@ -18,7 +18,7 @@ function seedSite() {
 }
 
 function mapSite(row: Record<string, unknown>): Site {
-  return { id: String(row.id), name: String(row.name), domain: String(row.domain), ga4PropertyId: row.ga4_property_id ? String(row.ga4_property_id) : null, gscSiteUrl: row.gsc_site_url ? String(row.gsc_site_url) : null, currency: String(row.currency), timezone: String(row.timezone), targetCountry: String(row.target_country), language: String(row.language), enabled: Boolean(row.enabled) };
+  return { id: String(row.id), name: String(row.name), domain: String(row.domain), ga4PropertyId: row.ga4_property_id ? String(row.ga4_property_id) : null, gscSiteUrl: row.gsc_site_url ? String(row.gsc_site_url) : null, currency: String(row.currency), timezone: String(row.timezone), targetCountry: String(row.target_country), language: String(row.language), enabled: Boolean(row.enabled), responseSlaHours: Number(row.response_sla_hours ?? 24) };
 }
 
 export function getSites(): Site[] {
@@ -34,12 +34,60 @@ export function addSite(input: Omit<Site, "id">): Site {
   return { ...input, id };
 }
 
-export function updateSiteConnection(id: string, ga4PropertyId: string | null, gscSiteUrl: string | null): Site | null {
+/** 只有出现在 patch 里的字段才会被写入 —— 局部更新不该把没提到的字段清空。 */
+const SITE_FIELDS: Record<string, string> = {
+  name: "name", domain: "domain", ga4PropertyId: "ga4_property_id", gscSiteUrl: "gsc_site_url",
+  currency: "currency", timezone: "timezone", targetCountry: "target_country", language: "language",
+  enabled: "enabled", responseSlaHours: "response_sla_hours",
+};
+
+export function updateSite(id: string, patch: Record<string, unknown>): Site | null {
   initializeDatabase();
-  const now = new Date().toISOString();
-  const result = db.prepare("UPDATE sites SET ga4_property_id=?,gsc_site_url=?,updated_at=? WHERE id=?").run(ga4PropertyId, gscSiteUrl, now, id);
+  const sets: string[] = [];
+  const values: Array<string | number | null> = [];
+  for (const [key, column] of Object.entries(SITE_FIELDS)) {
+    if (!(key in patch)) continue;
+    const raw = patch[key];
+    if (key === "enabled") { sets.push(column + "=?"); values.push(raw ? 1 : 0); continue; }
+    if (key === "responseSlaHours") {
+      const hours = Number(raw);
+      sets.push(column + "=?");
+      values.push(Number.isFinite(hours) && hours > 0 ? Math.round(hours) : 24);
+      continue;
+    }
+    const text = String(raw ?? "").trim();
+    // 名称和域名是站点的身份，不允许被清空；其余字段可以清成 NULL。
+    if (!text && (key === "name" || key === "domain")) continue;
+    sets.push(column + "=?");
+    values.push(text || null);
+  }
+  if (!sets.length) return null;
+  const result = db.prepare("UPDATE sites SET " + sets.join(",") + ",updated_at=? WHERE id=?").run(...values, new Date().toISOString(), id);
   if (!result.changes) return null;
   return mapSite(db.prepare("SELECT * FROM sites WHERE id=?").get(id) as Record<string, unknown>);
+}
+
+/**
+ * 删除站点连同它的全部数据。这是不可逆的，所以要求调用方带上站点域名确认，
+ * 避免误点一个按钮就把几个月的历史指标删掉。
+ */
+export function deleteSite(id: string, confirmDomain: string): { status: "deleted" | "not_found" | "mismatch"; message: string } {
+  initializeDatabase();
+  const site = db.prepare("SELECT id,domain,name FROM sites WHERE id=?").get(id) as { id: string; domain: string; name: string } | undefined;
+  if (!site) return { status: "not_found", message: "Site not found." };
+  if (confirmDomain.trim().toLowerCase() !== site.domain.toLowerCase()) {
+    return { status: "mismatch", message: "Type the exact domain (" + site.domain + ") to confirm deletion." };
+  }
+  const tables = ["ga_daily_metrics", "ga_page_metrics", "ga_channel_metrics", "ga_event_metrics", "ga_country_metrics", "ga_source_metrics", "ga_device_metrics",
+    "gsc_daily_metrics", "gsc_query_metrics", "gsc_page_metrics", "gsc_query_window_metrics", "gsc_page_window_metrics", "gsc_query_page_metrics",
+    "url_inspections", "sitemap_status", "keyword_catalog", "keyword_trend_metrics", "leads", "orders", "data_import_runs", "sync_runs", "alerts"];
+  // lead_stage_events 挂在 leads 上，要先删它再删 leads，否则会留下孤儿行。
+  db.prepare("DELETE FROM lead_stage_events WHERE lead_id IN (SELECT id FROM leads WHERE site_id=?)").run(id);
+  for (const table of tables) {
+    try { db.prepare("DELETE FROM " + table + " WHERE site_id=?").run(id); } catch { /* 该表可能还没建 */ }
+  }
+  db.prepare("DELETE FROM sites WHERE id=?").run(id);
+  return { status: "deleted", message: site.name + " and all of its stored metrics were removed." };
 }
 
 function siteScope(sites: Site[]) {

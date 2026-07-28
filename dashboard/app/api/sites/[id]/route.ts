@@ -1,4 +1,21 @@
 import { NextResponse } from "next/server";
-import { updateSiteConnection } from "@/lib/dashboard-data";
+import { deleteSite, updateSite } from "@/lib/dashboard-data";
+
 export const runtime = "nodejs";
-export async function PATCH(request: Request,{params}:{params:Promise<{id:string}>}) { const {id}=await params; const body=await request.json() as Record<string,unknown>; const ga4PropertyId=String(body.ga4PropertyId??"").trim()||null; const gscSiteUrl=String(body.gscSiteUrl??"").trim()||null; const site=updateSiteConnection(id,ga4PropertyId,gscSiteUrl); if(!site) return NextResponse.json({error:"Site not found."},{status:404}); return NextResponse.json({site}); }
+
+export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const body = await request.json() as Record<string, unknown>;
+  const site = updateSite(id, body);
+  if (!site) return NextResponse.json({ error: "Site not found, or no editable field was supplied." }, { status: 404 });
+  return NextResponse.json({ site });
+}
+
+/** 删除要求带上站点域名确认 —— 它会连同全部历史指标一起删掉，且不可恢复。 */
+export async function DELETE(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const confirm = new URL(request.url).searchParams.get("confirm") ?? "";
+  const result = deleteSite(id, confirm);
+  const status = result.status === "deleted" ? 200 : result.status === "not_found" ? 404 : 400;
+  return NextResponse.json(result, { status });
+}

@@ -1,4 +1,4 @@
-export type Site = { id:string; name:string; domain:string; ga4PropertyId:string|null; gscSiteUrl:string|null; currency:string; timezone:string; targetCountry:string; language:string; enabled:boolean; };
+export type Site = { id:string; name:string; domain:string; ga4PropertyId:string|null; gscSiteUrl:string|null; currency:string; timezone:string; targetCountry:string; language:string; enabled:boolean; /** 首次响应目标时长（小时），超时进告警与周报待办。 */ responseSlaHours:number; };
 export type Alert = { id:string; siteName:string; severity:"warning"|"error"|"info"; message:string; createdAt:string; };
 export type TrafficBreakdown = { label:string; users:number; sessions:number; pageViews:number; };
 export type SeoBreakdown = { label:string; clicks:number; impressions:number; ctr:number; position:number; };
