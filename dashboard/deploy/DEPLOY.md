@@ -177,6 +177,45 @@ sudo tailscale serve --bg 32100
 > ⚠️ 只能用 `serve`，**绝不能用 `funnel`**。funnel 会把服务放到公网 ——
 > 这个面板的 7 个 API 全部无鉴权，一放就是裸奔。
 
+## 6.5 询盘 webhook 的公网入口
+
+面板整体不对公网开放，但 Formspree 这类托管表单服务在公网上，够不到 tailnet。
+所以单独放出 `/api/webhooks/` 这一条路径 —— 配置见 `deploy/nginx-webhook.conf`，
+已经部署在 `kevinai-studio.com` 上。
+
+对外地址：
+
+```
+https://kevinai-studio.com/ops-desk-hook/leads/<站点域名或站点 id>
+```
+
+请求头带 `x-ops-desk-secret: <OPS_DESK_WEBHOOK_SECRET>`（或用 `?secret=` 查询参数）。
+密钥在 `/etc/ops-desk/env` 里。
+
+改完 nginx 必须先 `sudo nginx -t` 再 `sudo systemctl reload nginx`，reload 后立刻
+确认主站没被带坏：
+
+```bash
+curl -sI https://kevinai-studio.com | head -1        # 200
+curl -sI https://gen.kevinai-studio.com | head -1    # 200
+```
+
+验证这条入口本身：
+
+```bash
+# 无密钥 -> 401
+curl -s -X POST https://kevinai-studio.com/ops-desk-hook/leads/elandbag.com \
+  -H 'content-type: application/json' -d '{"email":"x@y.com"}'
+
+# GET -> 403（只允许 POST）
+curl -s -o /dev/null -w '%{http_code}\n' https://kevinai-studio.com/ops-desk-hook/leads/elandbag.com
+
+# 面板其他接口不应该能从公网打到（这里的响应来自主站应用，不是面板）
+curl -s -o /dev/null -w '%{http_code}\n' https://kevinai-studio.com/api/sites
+```
+
+测试投递会真的写进数据库，记得事后删掉那条线索。
+
 ## 7. 验证
 
 ```bash
