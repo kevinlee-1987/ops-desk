@@ -44,8 +44,10 @@ index coverage, and the inquiry-to-order funnel in one place.
   understands self-built forms and Formspree payloads. Requires `OPS_DESK_WEBHOOK_SECRET`.
 - CSV import: `POST /api/sites/<id>/import?kind=leads|orders`, English or Chinese headers.
   Idempotent, and failed rows are reported with row numbers instead of aborting the batch.
-- Reacho-AI connector: read-only Postgres pull of stages and orders, matched to leads by
-  email. Optional -- everything else works without it.
+- Reacho-AI connector: read-only pull of website inquiries over that CRM's REST API,
+  authenticated with a scoped agent token. Only prospects whose `source` matches the
+  site's domain are taken -- the rest of that CRM is outbound prospecting and would
+  inflate the funnel. Optional; everything else works without it.
 
 Every ingest path writes a row to `data_import_runs`, visible in the funnel page.
 

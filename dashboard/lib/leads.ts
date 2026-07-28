@@ -32,6 +32,8 @@ export type LeadInput = {
   estimatedAmount?: number | null;
   currency?: string | null;
   firstResponseAt?: string | null;
+  /** 已经回复过，但可能不知道具体时间（例如从 CRM 同步）。 */
+  responded?: boolean | null;
   raw?: unknown;
 };
 
@@ -84,14 +86,15 @@ export function upsertLead(siteId: string, sourceSystem: string, input: LeadInpu
     // 阶段已经推进到报价/下单，就一定是有效询盘 —— 否则漏斗会出现下一层比上一层还大。
     stage, isQualified(stage, qualified) ? 1 : 0,
     input.estimatedAmount ?? null, text(input.currency)?.toUpperCase() ?? "USD", text(input.firstResponseAt) ? normalizeDate(text(input.firstResponseAt)) : null,
+    input.responded || text(input.firstResponseAt) ? 1 : 0,
     input.raw === undefined ? null : JSON.stringify(input.raw).slice(0, 20000),
   ];
 
   if (existing) {
-    db.prepare("UPDATE leads SET source_system=?,created_at=COALESCE(?,created_at),name=COALESCE(?,name),email=COALESCE(?,email),company=COALESCE(?,company),phone=COALESCE(?,phone),country=COALESCE(?,country),message=COALESCE(?,message),landing_page=COALESCE(?,landing_page),referrer=COALESCE(?,referrer),utm_source=COALESCE(?,utm_source),utm_medium=COALESCE(?,utm_medium),utm_campaign=COALESCE(?,utm_campaign),utm_term=COALESCE(?,utm_term),utm_content=COALESCE(?,utm_content),channel=?,keyword=COALESCE(?,keyword),product_line=COALESCE(?,product_line),owner=COALESCE(?,owner),stage=?,qualified=?,estimated_amount=COALESCE(?,estimated_amount),currency=?,first_response_at=COALESCE(?,first_response_at),raw_json=COALESCE(?,raw_json),updated_at=? WHERE id=?")
+    db.prepare("UPDATE leads SET source_system=?,created_at=COALESCE(?,created_at),name=COALESCE(?,name),email=COALESCE(?,email),company=COALESCE(?,company),phone=COALESCE(?,phone),country=COALESCE(?,country),message=COALESCE(?,message),landing_page=COALESCE(?,landing_page),referrer=COALESCE(?,referrer),utm_source=COALESCE(?,utm_source),utm_medium=COALESCE(?,utm_medium),utm_campaign=COALESCE(?,utm_campaign),utm_term=COALESCE(?,utm_term),utm_content=COALESCE(?,utm_content),channel=?,keyword=COALESCE(?,keyword),product_line=COALESCE(?,product_line),owner=COALESCE(?,owner),stage=?,qualified=?,estimated_amount=COALESCE(?,estimated_amount),currency=?,first_response_at=COALESCE(?,first_response_at),responded=MAX(responded,?),raw_json=COALESCE(?,raw_json),updated_at=? WHERE id=?")
       .run(...values.slice(2), now, leadId);
   } else {
-    db.prepare("INSERT INTO leads (id,site_id,external_id,source_system,created_at,name,email,company,phone,country,message,landing_page,referrer,utm_source,utm_medium,utm_campaign,utm_term,utm_content,channel,keyword,product_line,owner,stage,qualified,estimated_amount,currency,first_response_at,raw_json,imported_at,updated_at) VALUES (" + new Array(30).fill("?").join(",") + ")")
+    db.prepare("INSERT INTO leads (id,site_id,external_id,source_system,created_at,name,email,company,phone,country,message,landing_page,referrer,utm_source,utm_medium,utm_campaign,utm_term,utm_content,channel,keyword,product_line,owner,stage,qualified,estimated_amount,currency,first_response_at,responded,raw_json,imported_at,updated_at) VALUES (" + new Array(31).fill("?").join(",") + ")")
       .run(leadId, ...values.map((value, position) => position === 3 ? (value ?? now) : value), now, now);
   }
 

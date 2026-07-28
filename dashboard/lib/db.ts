@@ -52,5 +52,8 @@ export function initializeDatabase() { if(initialized) return; db.exec(`
  // 大洲跟着国家一起存，让目标市场能按「欧洲」这种区域设置。
  // GA4 Data API 只有 continent，没有 subContinent —— 次区域靠国家清单展开。
  addColumn("ga_country_metrics", "continent", "TEXT");
+ // 「回过了」和「什么时候回的」是两件事：从 CRM 同步来的线索能确定前者、拿不到后者。
+ // 只有 first_response_at 的话，要么误报超时未响应，要么被迫编一个时间。
+ addColumn("leads", "responded", "INTEGER NOT NULL DEFAULT 0");
  initialized=true; }
 export default db;

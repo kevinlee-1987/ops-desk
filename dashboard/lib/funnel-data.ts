@@ -73,7 +73,8 @@ export function getFunnelSnapshot(siteId: string | undefined, days: number): Fun
   const medianResponseHours = responseHours.length
     ? (responseHours.length % 2 ? responseHours[(responseHours.length - 1) / 2] : (responseHours[responseHours.length / 2 - 1] + responseHours[responseHours.length / 2]) / 2)
     : null;
-  const awaitingResponse = count("AND first_response_at IS NULL");
+  // 「已回过但不知何时回的」不算待响应 —— 从 CRM 同步的线索拿不到首次响应时间。
+  const awaitingResponse = count("AND first_response_at IS NULL AND responded=0");
 
   // 归因质量：未知渠道的询盘、以及连不上任何询盘的订单，都必须单独可见。
   const unknownChannelLeads = count("AND (channel=? OR channel IS NULL OR TRIM(channel)='')", [UNKNOWN]);

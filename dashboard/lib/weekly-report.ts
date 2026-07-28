@@ -86,7 +86,7 @@ export function getWeeklyReport(siteId: string, weeks = 1): WeeklyReport | null 
   const addTodo = (priority: "high" | "medium" | "low", text: string, evidence: string) => todos.push({ priority, text, evidence });
 
   // 待办 1：超过 SLA 还没回的询盘
-  const overdue = db.prepare("SELECT name,company,email,created_at AS createdAt FROM leads WHERE site_id=? AND first_response_at IS NULL AND (julianday('now')-julianday(created_at))*24 > ? ORDER BY created_at ASC LIMIT 10").all(siteId, slaHours) as Array<{ name: string | null; company: string | null; email: string | null; createdAt: string }>;
+  const overdue = db.prepare("SELECT name,company,email,created_at AS createdAt FROM leads WHERE site_id=? AND first_response_at IS NULL AND responded=0 AND (julianday('now')-julianday(created_at))*24 > ? ORDER BY created_at ASC LIMIT 10").all(siteId, slaHours) as Array<{ name: string | null; company: string | null; email: string | null; createdAt: string }>;
   for (const row of overdue) {
     const hours = Math.round((Date.now() - new Date(row.createdAt).getTime()) / 3600000);
     addTodo("high", "回复 " + (row.company || row.name || row.email || "未具名询盘") + " 的询盘。", "已等待 " + hours + " 小时，SLA 目标 " + slaHours + " 小时。");

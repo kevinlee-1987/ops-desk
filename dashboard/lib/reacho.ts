@@ -1,105 +1,107 @@
 import "server-only";
 
-import { randomUUID } from "node:crypto";
-import { Client } from "pg";
 import db, { initializeDatabase } from "@/lib/db";
-import { beginImport, finishImport, upsertOrder } from "@/lib/leads";
+import { toGa4Country } from "@/lib/countries";
+import { beginImport, finishImport, upsertLead } from "@/lib/leads";
 
 /**
  * Reacho-AI（OEM Sales Agent）只读连接器。
  *
- * 为什么直连 Postgres 而不是走它的 REST API：Reacho 的后端服务不常驻，但它的
- * Postgres 容器是 24 小时在的；面板和它在同一台机器上，也就不需要管 token 续期。
+ * 走它的 REST API 而不是直连 Postgres：不用暴露数据库、租户隔离由 Reacho 自己的
+ * principal 保证、表结构变了也打不穿这里（deals 模块被整块砍过）。用的是 MCP 的
+ * agent token（`rcho_` 开头），scope 只有 leads:read。
  *
- * 代价是耦合了它的表结构（它还在迭代，deals 模块被整块砍过）。所以这里的约定是：
- * 任何查询失败都只让本连接器降级，绝不影响面板的 GA4 / GSC / 询盘主功能。
- * 本模块只执行 SELECT。
+ * 也没走它的 MCP 网关：那套工具是 `paginate(cap=50)` 且没有 offset，最多拿 50 条
+ * 翻不了页 —— 给 agent 问答用的，不适合全量同步。REST 列表接口才有真正的分页。
+ *
+ * 只同步询盘。Reacho 里绝大多数客资是展会名录、Amazon 这类主动挖来的出站线索，
+ * 混进来的话漏斗第一层会被撑大几十倍，转化率就没有意义了。判据是 `source` 字段
+ * 恰好存的就是站点域名（elandbag.com），它同时解决了多站点归属。
+ *
+ * 报价与订单不同步：Reacho 线上这两张表目前是空的，等真开始录了再接。
  */
-export type ReachoResult = { status: "success" | "needs_configuration" | "failed"; message: string; matched?: number; orders?: number };
+export type ReachoResult = { status: "success" | "needs_configuration" | "failed"; message: string; matched?: number };
 
-/** Reacho 的 11 段成交轴 → 面板的简化 4 段。取最靠前的等价阶段，不夸大进度。 */
+/** Reacho 的成交轴 → 面板的简化 4 段。取最保守的等价阶段，不夸大进度。 */
 const STAGE_MAP: Record<string, string> = {
-  new: "inquiry", developing: "inquiry", replied: "inquiry",
+  new: "inquiry", developing: "inquiry", replied: "inquiry", dormant: "inquiry", on_hold: "inquiry",
   inquiry: "qualified",
   quoted: "quoted", negotiating: "quoted", sampling: "quoted", proofing: "quoted", sample_confirmed: "quoted",
   ordered: "ordered", reordered: "ordered",
-  lost: "lost", on_hold: "inquiry",
+  lost: "lost",
 };
+
+type Prospect = {
+  id: number; source: string | null; sales_stage: string; status: string | null;
+  company_name: string | null; company_country: string | null; company_domain: string | null;
+  company_industry: string | null; first_email: string | null; is_customer: boolean; email_count: number | null;
+  created_at: string; updated_at: string | null;
+};
+
+const PER_PAGE = 200;
+const MAX_PAGES = 50; // 一万条封顶，防止对面分页出问题时无限翻
 
 export async function syncReacho(siteId: string): Promise<ReachoResult> {
   initializeDatabase();
-  const connectionString = process.env.REACHO_DATABASE_URL;
-  if (!connectionString) return { status: "needs_configuration", message: "Set REACHO_DATABASE_URL in .env to pull quotes and orders from Reacho-AI." };
-  const site = db.prepare("SELECT id FROM sites WHERE id=?").get(siteId) as { id: string } | undefined;
+  const base = process.env.REACHO_API_BASE?.replace(/\/+$/, "");
+  const token = process.env.REACHO_API_TOKEN;
+  if (!base || !token) {
+    return { status: "needs_configuration", message: "Set REACHO_API_BASE and REACHO_API_TOKEN in .env to pull inquiries from Reacho-AI." };
+  }
+  const site = db.prepare("SELECT id,domain FROM sites WHERE id=?").get(siteId) as { id: string; domain: string } | undefined;
   if (!site) return { status: "failed", message: "Site not found." };
-  const tenantId = Number(process.env.REACHO_TENANT_ID ?? "1");
+  const domain = site.domain.trim().toLowerCase();
 
-  const run = beginImport(site.id, "reacho", "Reacho-AI pull");
-  const client = new Client({ connectionString, connectionTimeoutMillis: 5000, statement_timeout: 15000 });
+  const run = beginImport(site.id, "reacho", "Reacho-AI inquiries");
   try {
-    await client.connect();
-
-    // 每个 prospect 取一个可用邮箱（优先主联系人），这是回连面板询盘的唯一实用键。
-    const stages = await client.query<{ prospect_id: number; email: string; sales_stage: string; updated_at: Date | null }>(
-      `SELECT DISTINCT ON (LOWER(c.email))
-              p.id AS prospect_id, LOWER(c.email) AS email, p.sales_stage, p.updated_at
-         FROM prospects p
-         JOIN contacts c ON c.prospect_id = p.id
-        WHERE p.tenant_id = $1 AND c.email IS NOT NULL AND c.email <> ''
-        ORDER BY LOWER(c.email), c.is_primary DESC, c.id ASC`,
-      [tenantId],
-    );
-
-    const findLead = db.prepare("SELECT id,stage FROM leads WHERE site_id=? AND email=? ORDER BY created_at DESC LIMIT 1");
-    const updateLead = db.prepare("UPDATE leads SET stage=?,qualified=?,reacho_prospect_id=?,updated_at=? WHERE id=?");
-    const addEvent = db.prepare("INSERT INTO lead_stage_events (id,lead_id,from_stage,to_stage,occurred_at,source,note) VALUES (?,?,?,?,?,?,?)");
-    const now = new Date().toISOString();
-    let matched = 0;
-
-    for (const row of stages.rows) {
-      const lead = findLead.get(site.id, row.email) as { id: string; stage: string } | undefined;
-      if (!lead) continue;
-      const mapped = STAGE_MAP[row.sales_stage] ?? "inquiry";
-      matched += 1;
-      if (lead.stage === mapped) continue;
-      updateLead.run(mapped, mapped === "inquiry" ? 0 : 1, row.prospect_id, now, lead.id);
-      addEvent.run(randomUUID(), lead.id, lead.stage, mapped, (row.updated_at ?? new Date()).toISOString(), "reacho", "Reacho sales_stage=" + row.sales_stage);
-    }
-
-    // 订单：带上客户邮箱，让 upsertOrder 能按邮箱回连到询盘；连不上的会算作未归因订单。
-    const orders = await client.query<{ id: number; order_no: string; customer_name: string; email: string | null; total_amount: string | null; currency: string; status: string; created_at: Date }>(
-      `SELECT o.id, o.order_no, o.customer_name, LOWER(c.email) AS email,
-              o.total_amount, o.currency, o.status, o.created_at
-         FROM trade_orders o
-         LEFT JOIN LATERAL (
-              SELECT email FROM contacts
-               WHERE prospect_id = o.prospect_id AND email IS NOT NULL AND email <> ''
-               ORDER BY is_primary DESC, id ASC LIMIT 1
-         ) c ON TRUE
-        WHERE o.tenant_id = $1 AND o.status <> 'cancelled'`,
-      [tenantId],
-    );
-
-    for (const order of orders.rows) {
-      upsertOrder(site.id, "reacho", {
-        externalId: "reacho:order:" + order.id,
-        orderNo: order.order_no,
-        customerName: order.customer_name,
-        customerEmail: order.email,
-        amount: order.total_amount === null ? 0 : Number(order.total_amount),
-        currency: order.currency,
-        status: order.status,
-        orderedAt: order.created_at?.toISOString(),
+    const prospects: Prospect[] = [];
+    for (let page = 1; page <= MAX_PAGES; page += 1) {
+      const response = await fetch(base + "/api/v1/prospects?page=" + page + "&per_page=" + PER_PAGE, {
+        headers: { Authorization: "Bearer " + token },
+        signal: AbortSignal.timeout(30000),
       });
+      if (!response.ok) throw new Error("Reacho API returned " + response.status + " on page " + page);
+      const body = await response.json() as { items?: Prospect[]; total_pages?: number };
+      const items = body.items ?? [];
+      prospects.push(...items);
+      if (items.length < PER_PAGE || (body.total_pages !== undefined && page >= body.total_pages)) break;
     }
 
-    finishImport(run, "success", { total: stages.rows.length + orders.rows.length, created: orders.rows.length, updated: matched, failed: 0 }, []);
-    return { status: "success", message: "Reacho: matched " + matched + " leads by email, pulled " + orders.rows.length + " orders.", matched, orders: orders.rows.length };
+    // 只要 source 正好是本站点域名的。其余（show-*、amazon、csv-import…）是出站开发线索，不属于网站漏斗。
+    const inbound = prospects.filter((row) => (row.source ?? "").trim().toLowerCase() === domain);
+
+    let created = 0;
+    let updated = 0;
+    for (const row of inbound) {
+      const stage = STAGE_MAP[row.sales_stage] ?? "inquiry";
+      const result = upsertLead(site.id, "reacho", {
+        externalId: "reacho:prospect:" + row.id,
+        createdAt: row.created_at,
+        company: row.company_name,
+        email: row.first_email,
+        country: toGa4Country(row.company_country),
+        productLine: row.company_industry,
+        // 列表接口给得出「发过几封邮件」，给不出「第一封是什么时候发的」——
+        // /interactions 没对 agent token 开放。所以只标记「回过了」，不编时间：
+        // 否则要么误报超时未响应，要么让响应时长中位数变成假数字。
+        responded: (row.email_count ?? 0) > 0,
+        stage,
+        // 渠道留空 —— Reacho 不带 UTM / 落地页 / 关键词，猜一个「Direct」会污染归因。
+        // 归因逻辑会把它记成「未知」并单列，这是诚实的做法。
+        raw: row,
+      });
+      if (result.status === "created") created += 1; else updated += 1;
+    }
+
+    finishImport(run, "success", { total: inbound.length, created, updated, failed: 0 }, []);
+    return {
+      status: "success",
+      matched: inbound.length,
+      message: "Reacho: " + inbound.length + " inquiries from " + domain + " (" + created + " new, " + updated + " updated), out of " + prospects.length + " prospects scanned.",
+    };
   } catch (error) {
     const message = error instanceof Error ? error.message.slice(0, 300) : "Reacho pull failed.";
     finishImport(run, "failed", { total: 0, created: 0, updated: 0, failed: 1 }, [{ row: 0, message }]);
     return { status: "failed", message };
-  } finally {
-    await client.end().catch(() => {});
   }
 }

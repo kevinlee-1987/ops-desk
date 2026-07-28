@@ -314,7 +314,7 @@ export function getDashboardSnapshot(siteId?: string, requestedDays?: number): D
   }
 
   // 首次响应超时 —— B2B 里响应速度直接决定赢单率，比任何流量指标都该先看
-  const slaBreaches = db.prepare("SELECT si.name AS site,si.response_sla_hours AS sla,COUNT(*) AS overdue,MAX((julianday('now')-julianday(l.created_at))*24) AS worst FROM leads l JOIN sites si ON si.id=l.site_id WHERE l.site_id IN (" + marks + ") AND l.first_response_at IS NULL AND (julianday('now')-julianday(l.created_at))*24 > si.response_sla_hours GROUP BY si.id").all(...ids) as Array<{ site: string; sla: number; overdue: number; worst: number }>;
+  const slaBreaches = db.prepare("SELECT si.name AS site,si.response_sla_hours AS sla,COUNT(*) AS overdue,MAX((julianday('now')-julianday(l.created_at))*24) AS worst FROM leads l JOIN sites si ON si.id=l.site_id WHERE l.site_id IN (" + marks + ") AND l.first_response_at IS NULL AND l.responded=0 AND (julianday('now')-julianday(l.created_at))*24 > si.response_sla_hours GROUP BY si.id").all(...ids) as Array<{ site: string; sla: number; overdue: number; worst: number }>;
   for (const row of slaBreaches) {
     add("sla-" + row.site, "error", "有 " + row.overdue + " 条询盘超过 " + row.sla + " 小时仍未首次响应，最久的已等待 " + Math.round(Number(row.worst)) + " 小时。", row.site);
   }
