@@ -1,5 +1,5 @@
 /** 最小 CSV 解析：支持引号包裹、引号内换行、"" 转义和 CRLF。够用且没有依赖。 */
-export function parseCsv(input: string): string[][] {
+export function parseCsv(input: string, delimiter = ","): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
   let field = "";
@@ -16,7 +16,7 @@ export function parseCsv(input: string): string[][] {
       continue;
     }
     if (char === '"') { quoted = true; continue; }
-    if (char === ",") { row.push(field); field = ""; continue; }
+    if (char === delimiter) { row.push(field); field = ""; continue; }
     if (char === "\r") continue;
     if (char === "\n") { row.push(field); rows.push(row); row = []; field = ""; continue; }
     field += char;
@@ -67,6 +67,37 @@ export const LEAD_ALIASES: Record<string, string[]> = {
   estimatedAmount: ["amount", "estimated amount", "金额", "预计金额", "报价金额"],
   currency: ["currency", "币种", "货币"],
   firstResponseAt: ["first response at", "首次响应", "响应时间", "回复时间"],
+};
+
+/** Keyword Planner 导出的是制表符分隔，Trends 是逗号分隔。按首行出现次数判断。 */
+export function detectDelimiter(input: string): string {
+  const sample = input.split("\n").slice(0, 12).join("\n");
+  return (sample.match(/\t/g) ?? []).length > (sample.match(/,/g) ?? []).length ? "\t" : ",";
+}
+
+/**
+ * Google 的导出文件前面有几行说明（"Keyword Stats 2026-07-28 at ..."、
+ * "Category: All categories" 等），真正的表头在后面。往下找第一行能命中任一
+ * 关键列的，就当作表头。
+ */
+export function findHeaderRow(rows: string[][], probes: string[]): number {
+  // 必须和 mapHeaders 用同一套归一化与精确匹配，否则会出现「找到了表头但一列都映射不上」：
+  // 前言行 "Keyword Stats 2026-07-28 at 13:00" 用前缀匹配会被误判成表头。
+  // 同时要求至少两列 —— 单列的行是说明文字，不是表头。
+  const wanted = new Set(probes.map(normalize));
+  for (let index = 0; index < Math.min(rows.length, 15); index += 1) {
+    if (rows[index].length < 2) continue;
+    if (rows[index].some((cell) => wanted.has(normalize(cell)))) return index;
+  }
+  return -1;
+}
+
+export const PLANNER_ALIASES: Record<string, string[]> = {
+  keyword: ["keyword", "关键字", "关键词", "keyword (by relevance)", "search term"],
+  monthlySearches: ["avg. monthly searches", "avg monthly searches", "月均搜索量", "平均每月搜索量", "searches"],
+  competition: ["competition", "竞争程度", "竞争度"],
+  cpcLow: ["top of page bid (low range)", "首页出价（低价范围）", "首页出价(低价范围)", "low top of page bid"],
+  cpcHigh: ["top of page bid (high range)", "首页出价（高价范围）", "首页出价(高价范围)", "high top of page bid"],
 };
 
 export const ORDER_ALIASES: Record<string, string[]> = {

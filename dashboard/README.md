@@ -14,6 +14,22 @@ index coverage, and the inquiry-to-order funnel in one place.
 - Keyword cannibalisation, rank movers, per-site comparison cards, prior-period deltas
 - Alerts for traffic, click, impression and ranking drops, stale GA4 data and sync failures
 
+**Keywords**
+
+- Catalog merging Search Console terms, terms seen on real inquiries, imported
+  Keyword Planner ideas and manual entries, with B2B intent auto-classified
+- Coverage matrix: keyword to intent, target country, current page, product line
+  and content status (covered / weak / missing). Editing a row locks it against
+  the automatic rules.
+- Opportunity list with named rules and the numbers behind each one: high
+  impressions with low CTR, position 4-20, qualified inquiries with no ranking
+  page, rising trend with no target page, search volume with no target page,
+  and pages with traffic but zero inquiries
+- Keyword Planner and Google Trends data arrive as official CSV exports and are
+  labelled as manually imported. The Trends API is a limited alpha; no
+  unofficial scraping is used, and relative interest is never mixed with
+  absolute search volume.
+
 **B2B funnel**
 
 - Inquiry, qualified, quoted and ordered stages, cohorted by lead creation date
