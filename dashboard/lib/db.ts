@@ -6,6 +6,13 @@ const storageDir=process.env.OPS_DESK_DATA_DIR||path.join(process.cwd(),"data");
 mkdirSync(storageDir,{recursive:true});
 const db=new DatabaseSync(path.join(storageDir,"operations-desk.sqlite"));
 let initialized=false;
+/** 给已存在的表补列。SQLite 没有 ADD COLUMN IF NOT EXISTS，只能先查再加。 */
+function addColumn(table: string, column: string, definition: string) {
+  const columns = db.prepare("PRAGMA table_info(" + table + ")").all() as Array<{ name: string }>;
+  if (columns.some((row) => String(row.name) === column)) return;
+  db.exec("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition);
+}
+
 export function initializeDatabase() { if(initialized) return; db.exec(`
  PRAGMA busy_timeout=5000;
  CREATE TABLE IF NOT EXISTS sites (id TEXT PRIMARY KEY,name TEXT NOT NULL,domain TEXT NOT NULL UNIQUE,ga4_property_id TEXT,gsc_site_url TEXT,currency TEXT NOT NULL DEFAULT 'USD',timezone TEXT NOT NULL DEFAULT 'Asia/Shanghai',target_country TEXT NOT NULL DEFAULT '',language TEXT NOT NULL DEFAULT 'en',enabled INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
@@ -38,5 +45,8 @@ export function initializeDatabase() { if(initialized) return; db.exec(`
  CREATE INDEX IF NOT EXISTS idx_orders_site_date ON orders(site_id,ordered_at);
  CREATE TABLE IF NOT EXISTS data_import_runs (id TEXT PRIMARY KEY,site_id TEXT NOT NULL,kind TEXT NOT NULL,status TEXT NOT NULL,label TEXT,started_at TEXT NOT NULL,finished_at TEXT,total_rows INTEGER NOT NULL DEFAULT 0,created_rows INTEGER NOT NULL DEFAULT 0,updated_rows INTEGER NOT NULL DEFAULT 0,failed_rows INTEGER NOT NULL DEFAULT 0,error_report TEXT,FOREIGN KEY(site_id) REFERENCES sites(id));
  CREATE TABLE IF NOT EXISTS alerts (id TEXT PRIMARY KEY,site_id TEXT NOT NULL,severity TEXT NOT NULL,message TEXT NOT NULL,created_at TEXT NOT NULL,resolved_at TEXT,FOREIGN KEY(site_id) REFERENCES sites(id));
- `); initialized=true; }
+ `);
+ // 首次响应目标时长（小时）。超过它的询盘会进告警和周报待办。
+ addColumn("sites", "response_sla_hours", "INTEGER NOT NULL DEFAULT 24");
+ initialized=true; }
 export default db;

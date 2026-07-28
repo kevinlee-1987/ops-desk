@@ -253,6 +253,12 @@ export function getDashboardSnapshot(siteId?: string, requestedDays?: number): D
     if (!latestGaDate || latestGaDate < yesterday) add("ga-stale", "error", latestGaDate ? "GA4 最近一条数据停留在 " + latestGaDate + "，已超过 24 小时没有新数据。请检查埋点与属性配置。" : "GA4 尚无任何数据。请确认 Property ID 与服务账号权限。");
   }
 
+  // 首次响应超时 —— B2B 里响应速度直接决定赢单率，比任何流量指标都该先看
+  const slaBreaches = db.prepare("SELECT si.name AS site,si.response_sla_hours AS sla,COUNT(*) AS overdue,MAX((julianday('now')-julianday(l.created_at))*24) AS worst FROM leads l JOIN sites si ON si.id=l.site_id WHERE l.site_id IN (" + marks + ") AND l.first_response_at IS NULL AND (julianday('now')-julianday(l.created_at))*24 > si.response_sla_hours GROUP BY si.id").all(...ids) as Array<{ site: string; sla: number; overdue: number; worst: number }>;
+  for (const row of slaBreaches) {
+    add("sla-" + row.site, "error", "有 " + row.overdue + " 条询盘超过 " + row.sla + " 小时仍未首次响应，最久的已等待 " + Math.round(Number(row.worst)) + " 小时。", row.site);
+  }
+
   // 询盘断流
   if (prevLeads7 > 0 && leads7 === 0) add("leads-zero", "warning", "近 7 天没有任何询盘，上一周期有 " + prevLeads7 + " 个。");
 

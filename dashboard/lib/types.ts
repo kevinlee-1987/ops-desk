@@ -48,6 +48,16 @@ export type KeywordSnapshot = {
   /** 有无 Planner / Trends 数据，决定 UI 是否显示「未接入」提示而不是空表。 */
   hasPlanner:boolean; hasTrends:boolean;
 };
+export type ReportMetric = { label:string; current:number; previous:number; delta:number|null; unit?:string; };
+export type ReportTodo = { priority:string; text:string; evidence:string; };
+/** 规则型周报。markdown 是可直接复制的完整报告，其余字段供 UI 结构化展示。 */
+export type WeeklyReport = {
+  siteName:string; periodStart:string; periodEnd:string; previousStart:string; previousEnd:string;
+  weeks:number; currency:string; slaHours:number;
+  metrics:ReportMetric[]; position:number; previousPosition:number;
+  whatHappened:Array<{title:string; items:string[]}>; todos:ReportTodo[]; dataQuality:string[];
+  generatedAt:string; markdown:string;
+};
 export type AiProvider ={ id:string; name:string; protocol:"responses"|"chat_completions"|"deepseek"|"gemini"; endpoint:string; model:string; enabled:boolean; hasApiKey:boolean; };
 export type AiAnalysis = { provider:string; model:string; content:string; generatedAt:string; };
 export type DashboardSnapshot = { sites:Site[]; rangeDays:7|28|90; totals:{users7d:number; users28d:number; clicks7d:number; clicks28d:number; leads7d:number; orderAmount7d:number}; /** 相对上一等长周期的变化率；上期为 0 时为 null（百分比无意义）。 */ deltas:{users7d:number|null; users28d:number|null; clicks7d:number|null; clicks28d:number|null; leads7d:number|null; orderAmount7d:number|null}; trafficTrend:DailyTrend[]; trafficSources:TrafficBreakdown[]; events:EventBreakdown[]; landingPages:TrafficBreakdown[]; keywords:SeoBreakdown[]; seoPages:SeoBreakdown[]; countries:CountryBreakdown[]; sources:SourceBreakdown[]; devices:DeviceBreakdown[]; siteCards:SiteCard[]; syncStatus:SiteSyncStatus[]; queryPages:QueryPagePair[]; cannibalized:QueryPagePair[]; indexCoverage:IndexCoverage; risers:RankMover[]; fallers:RankMover[]; alerts:Alert[]; /** 询盘口径：leads = 真实线索记录；ga4 = 尚无线索记录时回退到 GA4 generate_lead。 */ leadsSource:"leads"|"ga4"; currency:string; dataState:"waiting_for_connection"|"connected"; };
