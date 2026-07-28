@@ -6,7 +6,13 @@ export const runtime = "nodejs";
 export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const body = await request.json() as Record<string, unknown>;
-  const site = updateSite(id, body);
+  let site;
+  try {
+    site = updateSite(id, body);
+  } catch (error) {
+    // 校验失败（例如时区名无效）要说清哪里错了，而不是笼统的 500。
+    return NextResponse.json({ error: error instanceof Error ? error.message : "Invalid site settings." }, { status: 400 });
+  }
   if (!site) return NextResponse.json({ error: "Site not found, or no editable field was supplied." }, { status: 404 });
   return NextResponse.json({ site });
 }

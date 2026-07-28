@@ -1,6 +1,7 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import db, { initializeDatabase } from "@/lib/db";
+import { isValidTimeZone, windowStart } from "@/lib/dates";
 import type { Alert, DailyTrend, DashboardSnapshot, EventBreakdown, QueryPagePair, RankMover, SeoBreakdown, Site, SiteCard, SiteSyncStatus, TrafficBreakdown } from "@/lib/types";
 
 export type DateRangeDays = 7 | 28 | 90;
@@ -58,6 +59,8 @@ export function updateSite(id: string, patch: Record<string, unknown>): Site | n
     const text = String(raw ?? "").trim();
     // 名称和域名是站点的身份，不允许被清空；其余字段可以清成 NULL。
     if (!text && (key === "name" || key === "domain")) continue;
+    // 时区错了会让所有窗口静默回退到 UTC，指标看着正常其实全偏 —— 宁可拒绝保存。
+    if (key === "timezone" && text && !isValidTimeZone(text)) throw new Error("Unknown timezone: " + text + ". Use an IANA name such as America/Los_Angeles.");
     sets.push(column + "=?");
     values.push(text || null);
   }
@@ -95,10 +98,13 @@ function siteScope(sites: Site[]) {
   return { ids, marks: ids.map(() => "?").join(",") || "''" };
 }
 
-function startDate(days: number) {
-  const start = new Date();
-  start.setDate(start.getDate() - (days - 1));
-  return start.toISOString().slice(0, 10);
+/**
+ * 窗口边界按站点时区算，而不是服务器时区 —— 两者差一天时会漏掉一个真实的日子，
+ * 又多算一个还没有数据的日子。多站点聚合时取第一个站点的时区：站点通常统一设置，
+ * 真有差异时边界最多偏一天，且只影响窗口两端。
+ */
+function scopeTimeZone(sites: Site[]) {
+  return sites[0]?.timezone ?? "UTC";
 }
 
 function mapTraffic(rows: TrafficBreakdown[]) {
@@ -115,6 +121,8 @@ export function getDashboardSnapshot(siteId?: string, requestedDays?: number): D
   const selectedSites = siteId ? sites.filter((site) => site.id === siteId) : sites;
   const scopedSites = selectedSites.length ? selectedSites : sites;
   const { ids, marks } = siteScope(scopedSites);
+  const zone = scopeTimeZone(scopedSites);
+  const startDate = (days: number) => windowStart(days, zone);
   const start7 = startDate(7);
   const start28 = startDate(28);
   const rangeStart = startDate(rangeDays);

@@ -1,13 +1,10 @@
 import "server-only";
 import db, { initializeDatabase } from "@/lib/db";
 import { UNKNOWN } from "@/lib/leads";
+import { windowStart } from "@/lib/dates";
 import type { FunnelBreakdown, FunnelSnapshot, FunnelStage, ImportRun } from "@/lib/types";
 
-function startDate(days: number) {
-  const start = new Date();
-  start.setDate(start.getDate() - (days - 1));
-  return start.toISOString().slice(0, 10);
-}
+
 
 /**
  * 漏斗按「询盘创建时间」归入窗口，而不是按阶段发生时间 —— 这样每一层看的都是
@@ -15,11 +12,14 @@ function startDate(days: number) {
  */
 export function getFunnelSnapshot(siteId: string | undefined, days: number): FunnelSnapshot {
   initializeDatabase();
-  const sites = db.prepare("SELECT id,name,currency FROM sites ORDER BY created_at ASC").all() as Array<{ id: string; name: string; currency: string }>;
+  const sites = db.prepare("SELECT id,name,currency,timezone FROM sites ORDER BY created_at ASC").all() as Array<{ id: string; name: string; currency: string; timezone: string }>;
   const scoped = siteId ? sites.filter((site) => site.id === siteId) : sites;
   const target = scoped.length ? scoped : sites;
   const ids = target.map((site) => site.id);
   const marks = ids.map(() => "?").join(",") || "''";
+  // 窗口按站点时区切，理由见 lib/dates.ts
+  const zone = target[0]?.timezone ?? "UTC";
+  const startDate = (n: number) => windowStart(n, zone);
   const from = startDate(days) + "T00:00:00.000Z";
   const previousFrom = startDate(days * 2) + "T00:00:00.000Z";
 

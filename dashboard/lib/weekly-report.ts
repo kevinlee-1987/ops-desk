@@ -1,6 +1,7 @@
 import "server-only";
 import db, { initializeDatabase } from "@/lib/db";
 import { UNKNOWN } from "@/lib/leads";
+import { comparisonWindows } from "@/lib/dates";
 import type { ReportMetric, ReportTodo, WeeklyReport } from "@/lib/types";
 
 /**
@@ -8,27 +9,16 @@ import type { ReportMetric, ReportTodo, WeeklyReport } from "@/lib/types";
  * 每条结论都带上它用的原始数字，方便人工复核 —— 这正是 PRD 要的「可审阅」。
  */
 
-const iso = (date: Date) => date.toISOString().slice(0, 10);
 
-function windows(weeks: number) {
-  const end = new Date();
-  const days = weeks * 7;
-  const start = new Date(end);
-  start.setDate(start.getDate() - (days - 1));
-  const previousEnd = new Date(start);
-  previousEnd.setDate(previousEnd.getDate() - 1);
-  const previousStart = new Date(previousEnd);
-  previousStart.setDate(previousStart.getDate() - (days - 1));
-  return { start: iso(start), end: iso(end), previousStart: iso(previousStart), previousEnd: iso(previousEnd) };
-}
 
 const pct = (value: number | null) => value === null ? "—" : (value >= 0 ? "+" : "") + Math.round(value * 1000) / 10 + "%";
 
 export function getWeeklyReport(siteId: string, weeks = 1): WeeklyReport | null {
   initializeDatabase();
-  const site = db.prepare("SELECT id,name,currency,target_country,response_sla_hours FROM sites WHERE id=?").get(siteId) as { id: string; name: string; currency: string; target_country: string; response_sla_hours: number } | undefined;
+  const site = db.prepare("SELECT id,name,currency,target_country,timezone,response_sla_hours FROM sites WHERE id=?").get(siteId) as { id: string; name: string; currency: string; target_country: string; timezone: string; response_sla_hours: number } | undefined;
   if (!site) return null;
-  const range = windows(weeks);
+  // 周报的周期边界同样按站点时区切
+  const range = comparisonWindows(weeks * 7, site.timezone);
   const slaHours = Number(site.response_sla_hours ?? 24);
 
   const sum = (table: string, column: string, from: string, to: string, dateColumn = "date") =>

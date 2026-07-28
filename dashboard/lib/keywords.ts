@@ -2,6 +2,7 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import db, { initializeDatabase } from "@/lib/db";
+import { windowStart } from "@/lib/dates";
 import type { KeywordOpportunity, KeywordRow, KeywordSnapshot, PageOpportunity } from "@/lib/types";
 
 /** B2B 意图分类。只是初值，人工改过（manual_status=1）之后不再被自动覆盖。 */
@@ -44,7 +45,7 @@ const latestSnapshot = (siteId: string, table: string, windowDays: number) =>
  */
 export function rebuildCatalog(siteId: string, windowDays = 90) {
   initializeDatabase();
-  const site = db.prepare("SELECT id,domain,target_country FROM sites WHERE id=?").get(siteId) as { id: string; domain: string; target_country: string } | undefined;
+  const site = db.prepare("SELECT id,domain,target_country,timezone FROM sites WHERE id=?").get(siteId) as { id: string; domain: string; target_country: string; timezone: string } | undefined;
   if (!site) return { added: 0, updated: 0 };
   const brandTerms = site.domain.replace(/\.[a-z.]+$/i, "").split(/[-.]/).filter(Boolean).map((part) => part.toLowerCase());
 
@@ -224,9 +225,9 @@ export function getKeywordSnapshot(siteId: string, days: number): KeywordSnapsho
   opportunities.sort((a, b) => a.priority - b.priority || b.evidence.length - a.evidence.length);
 
   // 产品页浏览高但询盘低：这是页面级规则，不挂在关键词上。
-  const start = new Date();
-  start.setDate(start.getDate() - (windowDays - 1));
-  const from = start.toISOString().slice(0, 10);
+  // 窗口按站点时区切，理由见 lib/dates.ts
+  const zone = (db.prepare("SELECT timezone FROM sites WHERE id=?").get(siteId) as { timezone: string } | undefined)?.timezone ?? "UTC";
+  const from = windowStart(windowDays, zone);
   const pageViews = db.prepare("SELECT page_path AS path,SUM(page_views) AS views FROM ga_page_metrics WHERE site_id=? AND date>=? GROUP BY page_path ORDER BY views DESC LIMIT 20").all(siteId, from) as Array<{ path: string; views: number }>;
   const leadsByPage = new Map((db.prepare("SELECT landing_page AS page,COUNT(*) AS leads FROM leads WHERE site_id=? AND created_at>=? GROUP BY landing_page").all(siteId, from + "T00:00:00.000Z") as Array<{ page: string | null; leads: number }>)
     .filter((row) => row.page).map((row) => [String(row.page).replace(/^https?:\/\/[^/]+/, ""), Number(row.leads)]));
