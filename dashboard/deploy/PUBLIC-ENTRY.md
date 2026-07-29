@@ -3,8 +3,14 @@
 给 Reacho 租户用的入口。**与 `DEPLOY.md` 的 Tailscale 方案互斥**：那套是单人自用、
 面板无鉴权、靠网络层挡人；这套是面板自己鉴权、对公网开放。
 
-目标机：`kevinai-studio.com`（43.161.199.93，Ubuntu 24.04，user `ubuntu`）。
+对外域名：`desk.reachoai.com`。
+目标机：**43.161.199.93**（也就是 kevinai-studio.com 那台，Ubuntu 24.04，user `ubuntu`）。
 面板仍绑 `127.0.0.1:32100`，nginx 反代。
+
+> 域名属于 reachoai，机器却是另一台 —— 这是刻意的。Reacho 生产机
+> （124.156.196.210）上是所有租户的 CRM 数据和 Postgres，不往上面再加一个面向公网
+> 的应用；而 43.161.199.93 反而更空（用了 1.0Gi / 7.5Gi，对面 3.1Gi）。
+> 合并也省不下机器：kevinai-studio.com 与 video-worker 仍在这台上。
 
 > ⚠️ **切换前必须先把 `OPS_DESK_AUTH_MODE=reacho` 配好并验证登录可用。**
 > 单人模式下 16 个 API 全部无鉴权，先开公网再配鉴权 = 中间这段时间是裸奔。
@@ -28,11 +34,34 @@ grep -E '^(RLS_ENFORCE|APP_DB_USER)=' /path/to/reacho/.env
 `RLS_ENFORCE=true` 但连的是 superuser 时，Reacho 自己会拒绝启动（它有启动断言）。
 真正危险的是 `RLS_ENFORCE` 压根没设——那不会有任何报错。
 
-## 1. 选一个子域并解析
+## 1. 子域解析
 
-建议 `desk.kevinai-studio.com`。在 DNS 加一条 A 记录指向 `43.161.199.93`，
-等解析生效（`dig +short desk.kevinai-studio.com` 能返回该 IP）再往下走，
+在 reachoai.com 的 DNS 加一条 A 记录：
+
+```
+desk.reachoai.com   A   43.161.199.93
+```
+
+**注意这个 IP 与 `reachoai.com` 本体（124.156.196.210）不是同一台机器**，这是有意的：
+面板留在闲的那台，不与 Reacho 的生产 CRM 和 Postgres 共处一机。租户看到的是
+reachoai 的子域，但两边的故障互不波及。
+
+等解析生效（`dig +short desk.reachoai.com` 返回 43.161.199.93）再往下走，
 否则 Certbot 签发会失败。
+
+### ⚠️ HSTS：先出证书，再用浏览器测
+
+Reacho 的 Caddy 给 `reachoai.com` 发了 `Strict-Transport-Security` **带
+`includeSubDomains`**。也就是说，**任何访问过 reachoai.com 的浏览器都会拒绝用明文
+HTTP 连 desk.reachoai.com**。
+
+这本身是好事（不存在明文窗口），但会造成一个很误导的现象：证书还没签好时，
+你用 `http://desk.reachoai.com` 测试会直接连不上，看起来像 nginx 配错了 ——
+其实是浏览器在拦。
+
+- 用 `curl -I http://...` 验证 nginx（curl 不受 HSTS 约束），别用浏览器
+- Certbot 的 HTTP-01 验证不受影响：Let's Encrypt 的验证端不认 HSTS
+- 拿到证书之前不要把链接发给任何人
 
 ## 2. 生成密钥并写配置
 
@@ -46,7 +75,7 @@ node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'
 ```ini
 OPS_DESK_AUTH_MODE=reacho
 OPS_DESK_SESSION_SECRET=<上面生成的值>
-OPS_DESK_PUBLIC_URL=https://desk.kevinai-studio.com
+OPS_DESK_PUBLIC_URL=https://desk.reachoai.com
 REACHO_OAUTH_BASE=https://reachoai.com
 REACHO_OAUTH_CLIENT_ID=<第 3 步拿到>
 ```
@@ -59,7 +88,7 @@ REACHO_OAUTH_CLIENT_ID=<第 3 步拿到>
 ```bash
 curl -sX POST https://reachoai.com/oauth/register \
   -H 'content-type: application/json' \
-  -d '{"client_name":"ops-desk","redirect_uris":["https://desk.kevinai-studio.com/api/auth/callback"]}'
+  -d '{"client_name":"ops-desk","redirect_uris":["https://desk.reachoai.com/api/auth/callback"]}'
 ```
 
 把返回的 `client_id`（`cli_...` 开头）填进上面的 `REACHO_OAUTH_CLIENT_ID`。
@@ -75,7 +104,7 @@ curl -sX POST https://reachoai.com/oauth/register \
 ```nginx
 server {
     listen 80;
-    server_name desk.kevinai-studio.com;
+    server_name desk.reachoai.com;
     # Certbot 会在这里插入 301 到 https
 
     location / {
@@ -104,11 +133,15 @@ sudo nginx -t && sudo systemctl reload nginx
 ## 5. 证书
 
 ```bash
-sudo certbot --nginx -d desk.kevinai-studio.com
+sudo certbot --nginx -d desk.reachoai.com
 ```
 
 Certbot 会自动改上面的 server 块加 443 和 301 跳转。这台机已经在用 Certbot
 （`kevinai-studio.com` / `gen.kevinai-studio.com`），续期定时器是现成的，不用另配。
+
+这里是**单独签一张新证书**，不是扩展现有那张：`desk.reachoai.com` 与
+`kevinai-studio.com` 是两个不同的顶级域，不能合进同一张证书的 SAN 列表
+（`certbot --expand` 只适用于同一张证书加同域下的名字）。
 
 ## 6. 关掉 Tailscale 的 serve（可选）
 
@@ -132,7 +165,7 @@ sudo ss -tlnp | grep 32100      # 必须仍是 127.0.0.1:32100，不能是 0.0.0
 逐条确认（在你自己的机器上跑）：
 
 ```bash
-D=https://desk.kevinai-studio.com
+D=https://desk.reachoai.com
 
 # 未登录访问接口 → 401（不是 200，也不是 302 到 HTML）
 curl -s -o /dev/null -w '%{http_code}\n' $D/api/sites
