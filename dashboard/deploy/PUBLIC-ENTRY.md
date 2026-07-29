@@ -144,14 +144,20 @@ Certbot 会自动改上面的 server 块加 443 和 301 跳转。这台机已经
 `kevinai-studio.com` 是两个不同的顶级域，不能合进同一张证书的 SAN 列表
 （`certbot --expand` 只适用于同一张证书加同域下的名字）。
 
-## 6. 关掉 Tailscale 的 serve（可选）
+## 6. 关掉 Tailscale 的 serve
 
-公网入口起来后，Tailscale 那条通道留着也无妨——它现在也要过登录了。
-想收掉：
+公网入口验证通过后收掉。**撤销时必须带上当初建立时的同一组参数**，否则报
+`failed to remove web serve: handler does not exist`：
 
 ```bash
-sudo tailscale serve --bg off
+sudo tailscale serve --bg --http=80 off   # 建立时用了 --http=80，撤销也要带
+sudo tailscale serve status               # 应显示 No serve config
 ```
+
+`tailscaled` 本身不要停——SSH 兜底还靠它。
+
+收掉后从 tailnet IP 访问 80 端口会得到 **404**（落到 nginx 默认站点），
+不是「连接被拒绝」。这是正常的：面板只认 `desk.reachoai.com` 这个 Host。
 
 > **绝不要用 `tailscale funnel`。** 它和 nginx 会变成两个公网入口，
 > 而且 funnel 那条路绕过了 nginx 的所有配置。

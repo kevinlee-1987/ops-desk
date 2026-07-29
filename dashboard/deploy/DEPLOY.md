@@ -1,5 +1,13 @@
 # VPS 部署（Tailscale 私有访问）
 
+> **⚠️ 此方案已于 2026-07-29 被取代。** 面板现在通过 `https://desk.reachoai.com`
+> 对公网提供服务，用 ReachoAI 账号登录，部署步骤见 **`PUBLIC-ENTRY.md`**。
+> 生产上的 `tailscale serve` 已关闭（`No serve config`），tailnet 不再有通往面板的路径。
+>
+> 本文保留有两个用途：一是单人无鉴权模式（`OPS_DESK_AUTH_MODE` 未设）的部署仍按这里做，
+> 二是第 1–5 节的 Node 版本、用户/目录权限、构建与 systemd 配置对两种方案都适用。
+> **只有第 6 节的 Tailscale 暴露不再使用。**
+
 单人自用。面板绑 `127.0.0.1`，通过 `tailscale serve` 只在你自己的 tailnet 内可达，**不暴露公网**。
 
 目标机：`kevinai-studio.com`（43.161.199.93，Ubuntu 24.04，user `ubuntu`）。
