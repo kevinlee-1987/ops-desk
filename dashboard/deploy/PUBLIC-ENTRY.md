@@ -70,7 +70,8 @@ HTTP 连 desk.reachoai.com**。
 node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"
 ```
 
-编辑 `/etc/ops-desk/ops-desk.env`（root:opsdesk 640）：
+追加到 `/etc/ops-desk/env`（root:opsdesk 640）——**是追加，不要覆盖**，
+里面已经有 Google 凭证路径、数据目录、webhook 密钥等：
 
 ```ini
 OPS_DESK_AUTH_MODE=reacho
@@ -154,6 +155,41 @@ sudo tailscale serve --bg off
 
 > **绝不要用 `tailscale funnel`。** 它和 nginx 会变成两个公网入口，
 > 而且 funnel 那条路绕过了 nginx 的所有配置。
+
+## 6.5 把已有数据迁给你自己的租户 ⚠️
+
+**这一步最容易漏，漏了的后果是登录后看到一个空面板。**
+
+single 模式读的是 `operations-desk.sqlite`；切到 reacho 之后读的是
+`tenant-<租户ID>.sqlite`。原来那个库不会自动变成任何人的——数据没丢，但够不着了。
+
+先查自己在 Reacho 生产的 tenant_id：
+
+```bash
+ssh ubuntu@124.156.196.210 "sudo docker exec oem-sales-agent-prod-postgres-1 \
+  psql -U postgres -d oem_sales_agent -c \
+  \"SELECT u.email, u.tenant_id, t.name FROM app_users u
+    LEFT JOIN tenants t ON t.id=u.tenant_id WHERE u.email='你的邮箱';\""
+```
+
+然后复制（**不要 mv**，原文件留着当回滚点）：
+
+```bash
+sudo systemctl stop ops-desk
+# 先 checkpoint，否则 WAL 里的新数据不在主文件里
+sudo -u opsdesk /opt/node-24/bin/node -e '
+const {DatabaseSync}=require("node:sqlite");
+const db=new DatabaseSync("/var/lib/ops-desk/operations-desk.sqlite");
+db.exec("PRAGMA wal_checkpoint(TRUNCATE)"); db.close();'
+
+sudo cp -p /var/lib/ops-desk/operations-desk.sqlite /var/lib/ops-desk/tenant-<租户ID>.sqlite
+sudo chown opsdesk:opsdesk /var/lib/ops-desk/tenant-<租户ID>.sqlite
+sudo chmod 600 /var/lib/ops-desk/tenant-<租户ID>.sqlite
+sudo md5sum /var/lib/ops-desk/operations-desk.sqlite /var/lib/ops-desk/tenant-<租户ID>.sqlite  # 两行应一致
+sudo systemctl start ops-desk
+```
+
+同租户的其他成员会看到同一份数据——这是对的，租户是数据域的边界，不是人。
 
 ## 7. 重启并验证
 
