@@ -1,6 +1,7 @@
 "use client";
 import { useState } from "react";
 import type { Site } from "@/lib/types";
+import { GoogleAccessGuide } from "@/app/components/google-access-guide";
 
 type Language = "zh" | "en";
 const t = (language: Language, zh: string, en: string) => language === "zh" ? zh : en;
@@ -79,6 +80,10 @@ export function SiteEditor({ site, language, onSaved, onDeleted, onClose }: {
       </label>
       <div className="md:col-span-2"><button disabled={busy} type="submit" className="rounded-xl bg-[#0f4c45] px-5 py-3 text-sm font-bold text-white disabled:opacity-50">{t(language, "保存设置", "Save settings")}</button></div>
     </form>
+
+    {/* 授权引导紧跟在属性 ID 后面：填 ID 和去 Google 授权是同一件事的两半，
+        分开放的话必然有人只做了前一半，然后对着空数据找原因。 */}
+    <GoogleAccessGuide language={language} />
 
     <div className="mt-8 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#f3f5ef] p-4">
       <div>
