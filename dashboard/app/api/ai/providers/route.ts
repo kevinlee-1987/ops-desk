@@ -1,13 +1,16 @@
 import { NextResponse } from "next/server";
 import { addAiProvider, getAiProviders } from "@/lib/ai-analysis";
+import { withTenant } from "@/lib/with-tenant";
 
 export const runtime = "nodejs";
 
-export async function GET() {
+export const GET = withTenant(getHandler);
+async function getHandler() {
   return NextResponse.json({ providers: getAiProviders() });
 }
 
-export async function POST(request: Request) {
+export const POST = withTenant(postHandler);
+async function postHandler(request: Request) {
   const body = await request.json() as Record<string, unknown>;
   const name = String(body.name ?? "").trim();
   const protocol = String(body.protocol ?? "").trim();

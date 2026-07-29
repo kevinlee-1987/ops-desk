@@ -1,9 +1,11 @@
 import { NextResponse } from "next/server";
 import { createAiAnalysis } from "@/lib/ai-analysis";
+import { withTenant } from "@/lib/with-tenant";
 
 export const runtime = "nodejs";
 
-export async function POST(request: Request) {
+export const POST = withTenant(postHandler);
+async function postHandler(request: Request) {
   try {
     const body = await request.json() as Record<string, unknown>;
     const providerId = String(body.providerId ?? "").trim();

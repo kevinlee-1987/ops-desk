@@ -2,18 +2,60 @@ import "server-only";
 import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
 import { mkdirSync } from "node:fs";
+import { authMode } from "@/lib/auth";
+import { currentTenantId } from "@/lib/tenant-context";
 const storageDir=process.env.OPS_DESK_DATA_DIR||path.join(process.cwd(),"data");
 mkdirSync(storageDir,{recursive:true});
-const db=new DatabaseSync(path.join(storageDir,"operations-desk.sqlite"));
-let initialized=false;
-/** 给已存在的表补列。SQLite 没有 ADD COLUMN IF NOT EXISTS，只能先查再加。 */
-function addColumn(table: string, column: string, definition: string) {
-  const columns = db.prepare("PRAGMA table_info(" + table + ")").all() as Array<{ name: string }>;
-  if (columns.some((row) => String(row.name) === column)) return;
-  db.exec("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition);
+
+/**
+ * 每个租户一个库文件。
+ *
+ * 选分库而不是「单库 + tenant_id 列」:SQLite 没有 Postgres 那种 RLS,单库方案下
+ * 所有隔离都靠应用层每条 SQL 手写租户过滤,漏一条就是跨租户泄漏,而且不报错。
+ * 分库把这件事交给文件系统 —— 下面那 23 张表因此一列都不用加。
+ *
+ * 文件名由 tenant_id 直接推出,不落库。存一份「租户→路径」的映射意味着多一个可能
+ * 与现实不一致的真相来源,而对不上的后果是打开别人的库。
+ */
+const connections=new Map<string,DatabaseSync>();
+const migrated=new Set<string>();
+
+function databaseName(): string {
+  // single 模式沿用原来的文件名 —— 现有部署零迁移，行为完全不变。
+  if (authMode() !== "reacho") return "operations-desk";
+  const tenantId = currentTenantId();
+  if (tenantId === null) {
+    // 绝不退回默认库。多租户下「拿不到租户」若静默走默认库，就是把 A 的数据写进
+    // 公共库、或把公共库的数据当成 A 的读出来 —— 分库方案唯一真正的失败模式。
+    // 走到这里一定是某个路由忘了 withTenant / 某段后台任务没有 runWithTenant。
+    throw new Error(
+      "多租户模式下缺少租户上下文：请求未经 withTenant 包裹，或后台任务未用 runWithTenant。拒绝回退到默认库。",
+    );
+  }
+  return `tenant-${tenantId}`;
 }
 
-export function initializeDatabase() { if(initialized) return; db.exec(`
+function connection(): DatabaseSync {
+  const name = databaseName();
+  let conn = connections.get(name);
+  if (conn === undefined) {
+    conn = new DatabaseSync(path.join(storageDir, `${name}.sqlite`));
+    connections.set(name, conn);
+  }
+  return conn;
+}
+
+/** 给已存在的表补列。SQLite 没有 ADD COLUMN IF NOT EXISTS，只能先查再加。 */
+function addColumn(conn: DatabaseSync, table: string, column: string, definition: string) {
+  const columns = conn.prepare("PRAGMA table_info(" + table + ")").all() as Array<{ name: string }>;
+  if (columns.some((row) => String(row.name) === column)) return;
+  conn.exec("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition);
+}
+
+/** 建表 + 补列。按库记账：每接一个新租户，它那个空库都要完整跑一遍。 */
+export function initializeDatabase() { const name=databaseName(); ensureSchema(name); }
+
+function ensureSchema(name: string) { if(migrated.has(name)) return; const conn=connections.get(name) ?? connection(); conn.exec(`
  PRAGMA busy_timeout=5000;
  CREATE TABLE IF NOT EXISTS sites (id TEXT PRIMARY KEY,name TEXT NOT NULL,domain TEXT NOT NULL UNIQUE,ga4_property_id TEXT,gsc_site_url TEXT,currency TEXT NOT NULL DEFAULT 'USD',timezone TEXT NOT NULL DEFAULT 'Asia/Shanghai',target_country TEXT NOT NULL DEFAULT '',language TEXT NOT NULL DEFAULT 'en',enabled INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS sync_runs (id TEXT PRIMARY KEY,site_id TEXT NOT NULL,source TEXT NOT NULL,status TEXT NOT NULL,started_at TEXT NOT NULL,finished_at TEXT,records_synced INTEGER NOT NULL DEFAULT 0,error_message TEXT,FOREIGN KEY(site_id) REFERENCES sites(id));
@@ -49,12 +91,36 @@ export function initializeDatabase() { if(initialized) return; db.exec(`
  CREATE TABLE IF NOT EXISTS alerts (id TEXT PRIMARY KEY,site_id TEXT NOT NULL,severity TEXT NOT NULL,message TEXT NOT NULL,created_at TEXT NOT NULL,resolved_at TEXT,FOREIGN KEY(site_id) REFERENCES sites(id));
  `);
  // 首次响应目标时长（小时）。超过它的询盘会进告警和周报待办。
- addColumn("sites", "response_sla_hours", "INTEGER NOT NULL DEFAULT 24");
+ addColumn(conn, "sites", "response_sla_hours", "INTEGER NOT NULL DEFAULT 24");
  // 大洲跟着国家一起存，让目标市场能按「欧洲」这种区域设置。
  // GA4 Data API 只有 continent，没有 subContinent —— 次区域靠国家清单展开。
- addColumn("ga_country_metrics", "continent", "TEXT");
+ addColumn(conn, "ga_country_metrics", "continent", "TEXT");
  // 「回过了」和「什么时候回的」是两件事：从 CRM 同步来的线索能确定前者、拿不到后者。
  // 只有 first_response_at 的话，要么误报超时未响应，要么被迫编一个时间。
- addColumn("leads", "responded", "INTEGER NOT NULL DEFAULT 0");
- initialized=true; }
+ addColumn(conn, "leads", "responded", "INTEGER NOT NULL DEFAULT 0");
+ migrated.add(name); }
+
+/**
+ * 业务代码里的 `db` —— 每次属性访问才解析到当前租户的连接。
+ *
+ * 用 Proxy 而不是导出一个 getConnection() 函数，是为了让那 16 个文件、135 处
+ * `db.prepare(...)` 原样不动:改签名的方案里，漏改一处就是跨租户泄漏且不报错;
+ * 这里漏包 withTenant 只会在 databaseName() 抛错，响一声，不会串数据。
+ *
+ * 取连接时顺带保证建表。原来这件事靠各个函数自己记得调 initializeDatabase() ——
+ * 单人版永远有人先调过所以看不出问题，但多租户下每个租户的库都是全新的:
+ * `addSite` 就漏了，导致新租户的第一次建站撞「表不存在」，还被路由的裸 catch
+ * 报成「域名已存在」。放在这里之后，这类漏调不可能再发生。
+ * migrated 是个 Set，第一次之后只剩一次哈希查找。
+ */
+const db = new Proxy({} as DatabaseSync, {
+  get(_target, property) {
+    const name = databaseName();
+    const conn = connection();
+    ensureSchema(name);
+    const value = Reflect.get(conn as object, property) as unknown;
+    return typeof value === "function" ? value.bind(conn) : value;
+  },
+});
+
 export default db;

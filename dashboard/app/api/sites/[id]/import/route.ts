@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import db, { initializeDatabase } from "@/lib/db";
 import { LEAD_ALIASES, ORDER_ALIASES, mapHeaders, parseCsv } from "@/lib/csv";
 import { beginImport, finishImport, upsertLead, upsertOrder } from "@/lib/leads";
+import { withTenant } from "@/lib/with-tenant";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -17,7 +18,8 @@ const number = (value: string | undefined) => {
  * CSV 导入。幂等：同一份表格重复导入只会更新，不会翻倍。
  * 单行出错不中断整批 —— 失败的行连同行号和原因写进 data_import_runs.error_report。
  */
-export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
+export const POST = withTenant(postHandler);
+async function postHandler(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   initializeDatabase();
   const site = db.prepare("SELECT id FROM sites WHERE id=?").get(id) as { id: string } | undefined;

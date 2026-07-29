@@ -1,6 +1,7 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import db, { initializeDatabase } from "@/lib/db";
+import { authMode } from "@/lib/auth";
 import { isValidTimeZone, windowStart } from "@/lib/dates";
 import { matchesTarget, parseTargets } from "@/lib/target-market";
 import { getContactLabel, isContactChannel } from "@/lib/channel-label";
@@ -13,7 +14,14 @@ export function normalizeRangeDays(value: number | undefined): DateRangeDays {
   return validDays.has(days) ? days as DateRangeDays : 28;
 }
 
+/**
+ * 空库时预置第一个站点 —— 单人版的「开箱即用」。
+ *
+ * 多租户下必须跳过：这里的域名是本机主人自己的站，种进每个新租户的空库等于
+ * 让别人一登录就看到一个不属于他、也删不明白的站点。租户的第一个站由他自己加。
+ */
 function seedSite() {
+  if (authMode() === "reacho") return;
   const row = db.prepare("SELECT COUNT(*) AS count FROM sites").get() as { count: number };
   if (row.count) return;
   const now = new Date().toISOString();

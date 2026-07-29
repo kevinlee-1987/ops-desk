@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import db, { initializeDatabase } from "@/lib/db";
+import { authMode } from "@/lib/auth";
 import { beginImport, finishImport, upsertLead, type LeadInput } from "@/lib/leads";
 
 export const runtime = "nodejs";
@@ -64,6 +65,18 @@ export async function POST(request: Request, { params }: { params: Promise<{ sit
   const url = new URL(request.url);
   const auth = authorized(request, url);
   if (!auth.ok) return NextResponse.json({ error: auth.message }, { status: auth.status });
+
+  // 多租户下这个入口还不成立：请求来自外部表单服务，没有会话，而 siteId 只在某个
+  // 租户的库里有意义 —— 要定位它就得挨个翻所有租户的库，那既慢又正是分库要避免的事。
+  // 正确形态是回调地址本身带上租户（例如 /api/webhooks/leads/<tenant>/<site>），
+  // 连同公网入口一起做。在那之前明确拒绝，而不是猜一个库写进去。
+  // 现状本就不依赖它：询盘走 Reacho CRM 拉取，见 deploy/DEPLOY.md §6.5。
+  if (authMode() === "reacho") {
+    return NextResponse.json(
+      { error: "多租户模式下询盘 webhook 尚未启用：回调地址需要带租户标识。当前询盘请从 Reacho CRM 同步。" },
+      { status: 501 },
+    );
+  }
 
   const { siteId } = await params;
   initializeDatabase();

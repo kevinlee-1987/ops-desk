@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 import { listProviderModels } from "@/lib/ai-provider-utils";
+import { withTenant } from "@/lib/with-tenant";
 export const runtime = "nodejs";
-export async function POST(request: Request) {
+export const POST = withTenant(postHandler);
+async function postHandler(request: Request) {
   try {
     const body = await request.json() as Record<string, unknown>;
     const protocol = String(body.protocol ?? "");

@@ -3,6 +3,7 @@ import db, { initializeDatabase } from "@/lib/db";
 import { PLANNER_ALIASES, detectDelimiter, findHeaderRow, mapHeaders, parseCsv } from "@/lib/csv";
 import { beginImport, finishImport } from "@/lib/leads";
 import { rebuildCatalog } from "@/lib/keywords";
+import { withTenant } from "@/lib/with-tenant";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -27,7 +28,8 @@ const decimal = (value: string | undefined) => {
  * Trends API 目前是限量 Alpha，未获资格前只接受官方导出文件 —— 不做非官方抓取。
  * 所以所有导入数据都标记 data_state='manual'，UI 会明确显示来源是手动导入。
  */
-export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
+export const POST = withTenant(postHandler);
+async function postHandler(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   initializeDatabase();
   const site = db.prepare("SELECT id,target_country FROM sites WHERE id=?").get(id) as { id: string; target_country: string } | undefined;

@@ -1,9 +1,11 @@
 import { NextResponse } from "next/server";
 import { deleteSite, updateSite } from "@/lib/dashboard-data";
+import { withTenant } from "@/lib/with-tenant";
 
 export const runtime = "nodejs";
 
-export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
+export const PATCH = withTenant(patchHandler);
+async function patchHandler(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const body = await request.json() as Record<string, unknown>;
   let site;
@@ -18,7 +20,8 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
 }
 
 /** 删除要求带上站点域名确认 —— 它会连同全部历史指标一起删掉，且不可恢复。 */
-export async function DELETE(request: Request, { params }: { params: Promise<{ id: string }> }) {
+export const DELETE = withTenant(deleteHandler);
+async function deleteHandler(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const confirm = new URL(request.url).searchParams.get("confirm") ?? "";
   const result = deleteSite(id, confirm);
