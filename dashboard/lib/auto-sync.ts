@@ -1,8 +1,11 @@
 import "server-only";
 
 import db, { initializeDatabase } from "@/lib/db";
+import { authMode } from "@/lib/auth";
+import { listTenants } from "@/lib/control-db";
 import { getSites } from "@/lib/dashboard-data";
 import { syncSite } from "@/lib/site-sync";
+import { runWithTenant } from "@/lib/tenant-context";
 
 const intervalMs = 6 * 60 * 60 * 1000;
 type Scheduler = { timer: ReturnType<typeof setInterval>; running: boolean };
@@ -15,18 +18,37 @@ function isDue(siteId: string) {
   return !row.finished_at || Date.now() - new Date(row.finished_at).getTime() >= intervalMs;
 }
 
+/** 同步一个数据域里所有该同步的站点。调用方负责已经处在正确的租户上下文里。 */
+async function syncCurrentScope() {
+  const sites = getSites().filter((site) => site.enabled && Boolean(site.ga4PropertyId && site.gscSiteUrl) && isDue(site.id));
+  if (!sites.length) return;
+  await Promise.allSettled(sites.map((site) => syncSite(site.id)));
+  // 同步完再推告警：此时指标是最新的，判断才准。推送失败不能影响同步本身。
+  try {
+    const { pushAlerts } = await import("@/lib/notify");
+    await pushAlerts();
+  } catch { /* 推送是附加能力，静默降级 */ }
+}
+
 async function syncConfiguredSites(scheduler: Scheduler) {
   if (scheduler.running) return;
   scheduler.running = true;
   try {
-    const sites = getSites().filter((site) => site.enabled && Boolean(site.ga4PropertyId && site.gscSiteUrl) && isDue(site.id));
-    if (!sites.length) return;
-    await Promise.allSettled(sites.map((site) => syncSite(site.id)));
-    // 同步完再推告警：此时指标是最新的，判断才准。推送失败不能影响同步本身。
-    try {
-      const { pushAlerts } = await import("@/lib/notify");
-      await pushAlerts();
-    } catch { /* 推送是附加能力，静默降级 */ }
+    if (authMode() !== "reacho") {
+      await syncCurrentScope();
+      return;
+    }
+    // 多租户:定时器回调在请求之外跑，没有任何租户上下文 —— 必须自己按租户逐个进。
+    // 挨个串行而不是并发：每个租户都要打 Google API，并发起来容易一起撞配额，
+    // 而这是个 6 小时一次的后台任务，快慢无所谓。
+    for (const tenant of listTenants()) {
+      try {
+        await runWithTenant(tenant.tenantId, () => syncCurrentScope());
+      } catch (error) {
+        // 一个租户失败不能拖垮其余租户的同步。
+        console.error(`[auto-sync] 租户 ${tenant.tenantId}（${tenant.name}）同步失败:`, error);
+      }
+    }
   } finally {
     scheduler.running = false;
   }

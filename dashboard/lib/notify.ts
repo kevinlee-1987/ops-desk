@@ -1,6 +1,7 @@
 import "server-only";
 
 import db, { initializeDatabase } from "@/lib/db";
+import { authMode } from "@/lib/auth";
 import { getDashboardSnapshot } from "@/lib/dashboard-data";
 import type { Alert } from "@/lib/types";
 
@@ -34,6 +35,12 @@ function buildMarkdown(alerts: Alert[]) {
 
 export async function pushAlerts(options: { force?: boolean } = {}): Promise<NotifyResult> {
   initializeDatabase();
+  // WECOM_WEBHOOK_URL 是服务端全局的一个群机器人 —— 多租户下继续用它，等于把每个
+  // 租户的站点名、询盘数、告警内容全部推进运维方自己的微信群。这不是配置疏忽，
+  // 是数据泄漏。按租户配置通知渠道是另一件事，在那之前一律不推。
+  if (authMode() === "reacho") {
+    return { status: "needs_configuration", message: "多租户模式下暂未开放告警推送（通知渠道尚未按租户配置）。", sent: 0, skipped: 0 };
+  }
   const url = process.env.WECOM_WEBHOOK_URL;
   if (!url) return { status: "needs_configuration", message: "Set WECOM_WEBHOOK_URL in .env to enable alert push.", sent: 0, skipped: 0 };
 

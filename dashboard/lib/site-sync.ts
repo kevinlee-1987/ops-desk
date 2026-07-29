@@ -3,7 +3,10 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { google } from "googleapis";
 import db, { initializeDatabase } from "@/lib/db";
+import { authMode } from "@/lib/auth";
+import { grantAccessHint, isPermissionError } from "@/lib/google-access";
 
+import { syncD1Leads } from '@/lib/d1-leads';
 import { syncReacho } from '@/lib/reacho';
 
 type SiteRow = { id: string; domain: string; ga4_property_id: string | null; gsc_site_url: string | null };
@@ -15,7 +18,16 @@ export type SiteSyncResult = { status: "success" | "partial_failure" | "needs_co
 
 const locks = new Map<string, Promise<SiteSyncResult>>();
 const day = (value: string) => value.length === 8 ? value.slice(0, 4) + "-" + value.slice(4, 6) + "-" + value.slice(6, 8) : value;
-const errorText = (error: unknown) => error instanceof Error ? error.message.slice(0, 500) : "Google API request failed.";
+/**
+ * 权限错误单独加一句「去哪授权」。
+ *
+ * 这一类不是故障、重试也没用：唯一的解法是租户去 Google 后台把我们的服务账号
+ * 加成 reader。跟真正的失败混在一起只报「同步失败」的话，对方只会反复点重试。
+ */
+const errorText = (error: unknown) => {
+  const base = error instanceof Error ? error.message.slice(0, 500) : "Google API request failed.";
+  return isPermissionError(error) ? base + " —— " + grantAccessHint() : base;
+};
 
 function begin(siteId: string, source: "ga4" | "gsc" | "inspection") {
   const id = randomUUID();
@@ -31,13 +43,24 @@ async function runSiteSync(siteId: string): Promise<SiteSyncResult> {
   initializeDatabase();
   const site = db.prepare("SELECT id,domain,ga4_property_id,gsc_site_url FROM sites WHERE id=?").get(siteId) as SiteRow | undefined;
   if (!site) return { status: "not_found", message: "Site not found." };
-  if (!site.ga4_property_id || !site.gsc_site_url || !process.env.GOOGLE_APPLICATION_CREDENTIALS) {
-    return { status: "needs_configuration", message: "Please add both property identifiers and local Google credentials." };
+  if (!process.env.GOOGLE_APPLICATION_CREDENTIALS) {
+    return { status: "needs_configuration", message: "服务端尚未配置 Google 服务账号凭证，请联系管理员。" };
+  }
+  if (!site.ga4_property_id || !site.gsc_site_url) {
+    // 多租户下这句话要说清「接下来做什么」：租户改不了服务端配置，他能做的只有
+    // 填属性 ID + 去 Google 后台授权我们的服务账号。原来那句「请配置本地 Google
+    // 凭证」对租户是纯噪音 —— 他没有「本地」。
+    return authMode() === "reacho"
+      ? { status: "needs_configuration", message: `请先填写 GA4 媒体资源 ID 与 Search Console 资源地址。${grantAccessHint()}` }
+      : { status: "needs_configuration", message: "Please add both property identifiers and local Google credentials." };
   }
 
   const auth = new google.auth.GoogleAuth({ scopes: ["https://www.googleapis.com/auth/analytics.readonly", "https://www.googleapis.com/auth/webmasters.readonly"] });
   const messages: string[] = [];
   let success = true;
+  const d1Result = await syncD1Leads(site.id, site.domain);
+  messages.push(d1Result.message);
+  if (d1Result.status === 'failed') success = false;
   const reachoResult = await syncReacho(site.id);
   messages.push(reachoResult.message);
   if (reachoResult.status === 'failed') success = false;
