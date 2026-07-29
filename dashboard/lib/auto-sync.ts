@@ -20,7 +20,10 @@ function isDue(siteId: string) {
 
 /** 同步一个数据域里所有该同步的站点。调用方负责已经处在正确的租户上下文里。 */
 async function syncCurrentScope() {
-  const sites = getSites().filter((site) => site.enabled && Boolean(site.ga4PropertyId && site.gscSiteUrl) && isDue(site.id));
+  // 不再要求「GA4 和 GSC 都填了」才纳入自动同步 —— 询盘来自 ReachoAI，与 Google 无关，
+  // 而 syncSite 现在会先同步询盘、Google 那部分单独降级。按老条件过滤的话，新租户在
+  // 完成 Google 授权之前一次自动同步都不会跑，询盘只能靠人工点。
+  const sites = getSites().filter((site) => site.enabled && isDue(site.id));
   if (!sites.length) return;
   await Promise.allSettled(sites.map((site) => syncSite(site.id)));
   // 同步完再推告警：此时指标是最新的，判断才准。推送失败不能影响同步本身。

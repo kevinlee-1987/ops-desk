@@ -43,27 +43,42 @@ async function runSiteSync(siteId: string): Promise<SiteSyncResult> {
   initializeDatabase();
   const site = db.prepare("SELECT id,domain,ga4_property_id,gsc_site_url FROM sites WHERE id=?").get(siteId) as SiteRow | undefined;
   if (!site) return { status: "not_found", message: "Site not found." };
-  if (!process.env.GOOGLE_APPLICATION_CREDENTIALS) {
-    return { status: "needs_configuration", message: "服务端尚未配置 Google 服务账号凭证，请联系管理员。" };
-  }
-  if (!site.ga4_property_id || !site.gsc_site_url) {
-    // 多租户下这句话要说清「接下来做什么」：租户改不了服务端配置，他能做的只有
-    // 填属性 ID + 去 Google 后台授权我们的服务账号。原来那句「请配置本地 Google
-    // 凭证」对租户是纯噪音 —— 他没有「本地」。
-    return authMode() === "reacho"
-      ? { status: "needs_configuration", message: `请先填写 GA4 媒体资源 ID 与 Search Console 资源地址。${grantAccessHint()}` }
-      : { status: "needs_configuration", message: "Please add both property identifiers and local Google credentials." };
-  }
 
-  const auth = new google.auth.GoogleAuth({ scopes: ["https://www.googleapis.com/auth/analytics.readonly", "https://www.googleapis.com/auth/webmasters.readonly"] });
   const messages: string[] = [];
   let success = true;
+
+  // 询盘先同步，而且**不受 Google 配置影响** —— 它来自 ReachoAI，跟 Google 毫无关系。
+  //
+  // 原来这两行在 Google 配置检查之后，于是新租户在完成 Google 授权之前，面板对他
+  // 是完全空的：他加了站点、点同步，只得到一句「请先填写 GA4…」，连本来就能拿到的
+  // 询盘也一条没有。而 Google 授权要跨到另一个系统操作，恰恰是接入时最容易卡住的
+  // 一步 —— 卡在那里的同时看不到任何数据，很容易让人以为面板根本没用。
+  //
+  // 询盘又是工厂老板最先想看的东西。所以顺序反过来：先给他能给的。
   const d1Result = await syncD1Leads(site.id, site.domain);
   messages.push(d1Result.message);
   if (d1Result.status === 'failed') success = false;
   const reachoResult = await syncReacho(site.id);
   messages.push(reachoResult.message);
   if (reachoResult.status === 'failed') success = false;
+
+  // Google 那部分单独降级：没配好就到此为止，但上面的询盘结果照常带回去，
+  // 不要让「流量还没接」把「询盘已经同步了 N 条」这条信息一起吞掉。
+  if (!process.env.GOOGLE_APPLICATION_CREDENTIALS) {
+    messages.push("服务端尚未配置 Google 服务账号凭证，流量与 SEO 数据暂不可用，请联系管理员。");
+    return { status: "needs_configuration", message: messages.join(" | ") };
+  }
+  if (!site.ga4_property_id || !site.gsc_site_url) {
+    // 这句话要说清「接下来做什么」：租户改不了服务端配置，他能做的只有填属性 ID
+    // + 去 Google 后台授权我们的服务账号。原来那句「请配置本地 Google 凭证」对租户
+    // 是纯噪音 —— 他没有「本地」。
+    messages.push(authMode() === "reacho"
+      ? `流量与 SEO 数据尚未接入：请先填写 GA4 媒体资源 ID 与 Search Console 资源地址。${grantAccessHint()}`
+      : "Please add both property identifiers and local Google credentials.");
+    return { status: "needs_configuration", message: messages.join(" | ") };
+  }
+
+  const auth = new google.auth.GoogleAuth({ scopes: ["https://www.googleapis.com/auth/analytics.readonly", "https://www.googleapis.com/auth/webmasters.readonly"] });
   const dates = { dateRanges: [{ startDate: "90daysAgo", endDate: "today" }], orderBys: [{ dimension: { dimensionName: "date" } }] };
 
   const gaRun = begin(site.id, "ga4");
