@@ -1,6 +1,6 @@
 "use client";
-import { useEffect, useState } from "react";
-import type { SessionInfo } from "@/app/components/account-bar";
+import { useState } from "react";
+import { useSessionInfo } from "@/app/components/use-session";
 
 type Language = "zh" | "en";
 const t = (language: Language, zh: string, en: string) => (language === "zh" ? zh : en);
@@ -15,17 +15,9 @@ const t = (language: Language, zh: string, en: string) => (language === "zh" ? z
  * 抄错的结果又是「同步没数据」，跟没授权长得一模一样。
  */
 export function GoogleAccessGuide({ language }: { language: Language }) {
-  const [email, setEmail] = useState<string | null>(null);
+  const email = useSessionInfo()?.googleServiceAccount ?? null;
   const [copied, setCopied] = useState(false);
 
-  useEffect(() => {
-    let cancelled = false;
-    void fetch("/api/auth/session")
-      .then((response) => (response.ok ? response.json() : null))
-      .then((value) => { if (!cancelled) setEmail((value as SessionInfo | null)?.googleServiceAccount ?? null); })
-      .catch(() => { /* 引导拿不到邮箱时下面会显示兜底文案 */ });
-    return () => { cancelled = true; };
-  }, []);
 
   const copy = async () => {
     if (!email) return;

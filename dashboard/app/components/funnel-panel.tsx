@@ -83,14 +83,14 @@ export function FunnelPanel({ siteId, days, language }: { siteId?: string; days:
   const pullReacho = async () => {
     if (!siteId) return;
     setBusy(true);
-    setNotice(label(language, "正在从 Reacho-AI 拉取报价与订单...", "Pulling quotes and orders from Reacho-AI..."));
+    setNotice(label(language, "正在从 ReachoAI 拉取报价与订单...", "Pulling quotes and orders from ReachoAI..."));
     try {
       const response = await fetch("/api/sites/" + encodeURIComponent(siteId) + "/reacho", { method: "POST" });
       const result = await response.json() as { message?: string };
       setNotice(result.message ?? "");
       await load(siteId, days);
     } catch {
-      setNotice(label(language, "Reacho 拉取失败。", "Reacho pull failed."));
+      setNotice(label(language, "ReachoAI 拉取失败。", "ReachoAI pull failed."));
     } finally { setBusy(false); }
   };
 
@@ -111,7 +111,7 @@ export function FunnelPanel({ siteId, days, language }: { siteId?: string; days:
         <input ref={orderFile} type="file" accept=".csv,text/csv" className="hidden" onChange={(event) => { const file = event.target.files?.[0]; if (file) void upload(file, "orders"); event.target.value = ""; }} />
         <button disabled={busy} onClick={() => leadFile.current?.click()} className="rounded-xl border border-[#0f4c45] px-4 py-2 text-sm font-bold text-[#0f4c45] disabled:opacity-50">{label(language, "导入询盘 CSV", "Import leads CSV")}</button>
         <button disabled={busy} onClick={() => orderFile.current?.click()} className="rounded-xl border border-[#0f4c45] px-4 py-2 text-sm font-bold text-[#0f4c45] disabled:opacity-50">{label(language, "导入订单 CSV", "Import orders CSV")}</button>
-        <button disabled={busy} onClick={() => void pullReacho()} className="rounded-xl bg-[#0f4c45] px-4 py-2 text-sm font-bold text-white disabled:opacity-50">{label(language, "从 Reacho 拉取", "Pull from Reacho")}</button>
+        <button disabled={busy} onClick={() => void pullReacho()} className="rounded-xl bg-[#0f4c45] px-4 py-2 text-sm font-bold text-white disabled:opacity-50">{label(language, "从 ReachoAI 拉取", "Pull from ReachoAI")}</button>
       </div>
     </div>
     {notice && <div className="rounded-xl border border-[#c7ed7d] bg-[#f7ffe8] px-4 py-3 text-sm text-[#31523d]">{notice}</div>}
@@ -162,7 +162,7 @@ export function FunnelPanel({ siteId, days, language }: { siteId?: string; days:
     <article className="overflow-hidden rounded-2xl border border-[#dfe3da] bg-[#fffefa]">
       <div className="border-b border-[#e6e9e1] px-3 py-5 md:px-6">
         <h4 className="font-bold">{label(language, "导入记录", "Import history")}</h4>
-        <p className="mt-1 text-sm text-[#64716e]">{label(language, "CSV、Webhook 与 Reacho 拉取都会留痕；失败行保留行号和原因。", "Every CSV, webhook and Reacho pull is recorded, with failed rows and reasons kept.")}</p>
+        <p className="mt-1 text-sm text-[#64716e]">{label(language, "CSV、Webhook 与 ReachoAI 拉取都会留痕；失败行保留行号和原因。", "Every CSV, webhook and ReachoAI pull is recorded, with failed rows and reasons kept.")}</p>
       </div>
       {funnel.imports.length ? <div className="divide-y divide-[#e6e9e1]">{funnel.imports.map((run) => <div key={run.id} className="px-4 py-4 md:px-6">
         <p className="text-sm">

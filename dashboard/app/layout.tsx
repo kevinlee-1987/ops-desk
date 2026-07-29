@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { PRODUCT_NAME_EN, PRODUCT_NAME_ZH, PRODUCT_TAGLINE_ZH } from "@/lib/product";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 
@@ -13,8 +14,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "B2B \\u8fd0\\u8425\\u51b3\\u7b56\\u53f0",
-  description: "\\u672c\\u5730\\u591a\\u7ad9\\u70b9\\u6d41\\u91cf\\u3001SEO \\u4e0e B2B \\u6f0f\\u6597\\u51b3\\u7b56\\u9762\\u677f\\u3002",
+  title: `${PRODUCT_NAME_ZH} · ${PRODUCT_NAME_EN}`,
+  description: PRODUCT_TAGLINE_ZH,
   icons: {
     icon: "/favicon.svg",
     shortcut: "/favicon.svg",

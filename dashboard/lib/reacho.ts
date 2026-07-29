@@ -49,7 +49,7 @@ const MAX_PAGES = 50; // 一万条封顶，防止对面分页出问题时无限�
 class ReauthorizationNeeded extends Error {}
 
 const REAUTHORIZE_MESSAGE =
-  "Reacho 授权已失效，请退出后重新用 Reacho 账号登录一次。（授权有效期 60 天且不能自动续期；此外，同一账号在别处重新授权也会使这里的授权失效。）";
+  "ReachoAI 授权已失效，请退出后重新用 ReachoAI 账号登录一次。（授权有效期 60 天且不能自动续期；此外，同一账号在别处重新授权也会使这里的授权失效。）";
 
 /**
  * 这次同步用哪个 Reacho 凭证。
@@ -79,8 +79,8 @@ function credentials(): { base: string; token: string } | ReachoResult {
   const token = getReachoToken(tenantId);
   if (token === null) {
     return hasEverAuthorized(tenantId)
-      ? { status: "needs_configuration", message: "Reacho 授权已过期（有效期 60 天，且不能自动续期）。请退出后重新用 Reacho 账号登录一次，同步即可恢复。" }
-      : { status: "needs_configuration", message: "尚未授权访问 Reacho。请重新登录并在授权页点「允许」。" };
+      ? { status: "needs_configuration", message: "ReachoAI 授权已过期（有效期 60 天，且不能自动续期）。请退出后重新用 ReachoAI 账号登录一次，同步即可恢复。" }
+      : { status: "needs_configuration", message: "尚未授权访问 ReachoAI。请重新登录并在授权页点「允许」。" };
   }
   // token 由哪台 Reacho 签发，就回哪台去用 —— 与 lib/reacho-oauth.ts 同一个 base。
   return { base: oauthBase(), token };

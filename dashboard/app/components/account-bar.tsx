@@ -1,30 +1,14 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useSessionInfo } from "@/app/components/use-session";
 
 type Language = "zh" | "en";
 const t = (language: Language, zh: string, en: string) => (language === "zh" ? zh : en);
-
-export type SessionInfo = {
-  mode: "single" | "reacho";
-  session: { tenantName: string; tenantSlug: string; email: string; name: string | null; role: string } | null;
-  googleServiceAccount: string | null;
-  reacho: { authorized: boolean; everAuthorized: boolean } | null;
-};
 
 /** 侧栏底部这块卡片。single 模式沿用原来的「仅限本机」说明，多租户则换成账号信息。 */
 export function AccountBar({ language, localLabel, localNote }: {
   language: Language; localLabel: string; localNote: string;
 }) {
-  const [info, setInfo] = useState<SessionInfo | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    void fetch("/api/auth/session")
-      .then((response) => (response.ok ? response.json() : null))
-      .then((value) => { if (!cancelled) setInfo(value as SessionInfo | null); })
-      .catch(() => { /* 侧栏信息拿不到不该影响面板本身 */ });
-    return () => { cancelled = true; };
-  }, []);
+  const info = useSessionInfo();
 
   const card = "mt-12 rounded-2xl border border-white/15 p-4 text-xs leading-5 text-[#d8e2d7]";
 
@@ -48,8 +32,8 @@ export function AccountBar({ language, localLabel, localNote }: {
         不提示的话使用者会一直以为数据是新的。 */}
     {reacho !== null && !reacho.authorized && <p className="mt-3 rounded-lg bg-[#f7d9c9] px-2.5 py-2 text-[#8a3b1c]">
       {reacho.everAuthorized
-        ? t(language, "Reacho 授权已失效，询盘已停止同步。请重新登录一次。", "Reacho authorization has lapsed; lead sync has stopped. Please sign in again.")
-        : t(language, "尚未授权访问 Reacho，询盘不会同步。", "Reacho access not yet granted; leads will not sync.")}
+        ? t(language, "ReachoAI 授权已失效，询盘已停止同步。请重新登录一次。", "ReachoAI authorization has lapsed; lead sync has stopped. Please sign in again.")
+        : t(language, "尚未授权访问 ReachoAI，询盘不会同步。", "ReachoAI access not yet granted; leads will not sync.")}
     </p>}
 
     <form action="/api/auth/logout" method="post" className="mt-3">

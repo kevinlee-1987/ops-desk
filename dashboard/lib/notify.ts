@@ -2,6 +2,7 @@ import "server-only";
 
 import db, { initializeDatabase } from "@/lib/db";
 import { authMode } from "@/lib/auth";
+import { PRODUCT_NAME_ZH } from "@/lib/product";
 import { getDashboardSnapshot } from "@/lib/dashboard-data";
 import type { Alert } from "@/lib/types";
 
@@ -22,7 +23,7 @@ export type NotifyResult = { status: "sent" | "nothing_to_send" | "needs_configu
 const severityMark: Record<string, string> = { error: "🔴", warning: "🟠", info: "🔵" };
 
 function buildMarkdown(alerts: Alert[]) {
-  const lines = ["**运营决策台告警** · " + new Date().toLocaleString("zh-CN")];
+  const lines = ["**" + PRODUCT_NAME_ZH + "告警** · " + new Date().toLocaleString("zh-CN")];
   for (const alert of alerts) {
     lines.push("");
     lines.push((severityMark[alert.severity] ?? "•") + " **" + alert.siteName + "**");
