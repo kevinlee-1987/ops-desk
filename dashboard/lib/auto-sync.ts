@@ -8,6 +8,8 @@ import { syncSite } from "@/lib/site-sync";
 import { runWithTenant } from "@/lib/tenant-context";
 
 const intervalMs = 6 * 60 * 60 * 1000;
+/** Reacho 身份端点对这两种状态直接 403，后台同步也不该再碰他们的数据。 */
+const INACTIVE_TENANT_STATUS = new Set(["suspended", "cancelled"]);
 type Scheduler = { timer: ReturnType<typeof setInterval>; running: boolean };
 const schedulerKey = "__operationsDeskAutoSync__" as const;
 type SchedulerGlobal = typeof globalThis & { [schedulerKey]?: Scheduler };
@@ -44,7 +46,14 @@ async function syncConfiguredSites(scheduler: Scheduler) {
     // 多租户:定时器回调在请求之外跑，没有任何租户上下文 —— 必须自己按租户逐个进。
     // 挨个串行而不是并发：每个租户都要打 Google API，并发起来容易一起撞配额，
     // 而这是个 6 小时一次的后台任务，快慢无所谓。
-    for (const tenant of listTenants()) {
+    // 跳过已停用/已注销的租户。status 由每次登录时的身份端点写入(control-db 的 upsertTenant)。
+    // 登录那道闸挡了这两种状态，但后台这条路径不经过登录：漏了过滤的话，租户在 Reacho
+    // 那边被停掉之后，只要存的 token 还没到 60 天，面板就会继续拉他的 CRM 数据。
+    //
+    // 用排除法而不是「只放行 active」：Reacho 的 TENANT_STATUS 有五个值
+    // (trialing/active/past_due/suspended/cancelled)，只认 active 会把**试用期的新租户**
+    // 一并排除在自动同步之外。这里的两个值与 Reacho me.py:408 的 403 判断一致。
+    for (const tenant of listTenants().filter((tenant) => !INACTIVE_TENANT_STATUS.has(tenant.status))) {
       try {
         await runWithTenant(tenant.tenantId, () => syncCurrentScope());
       } catch (error) {

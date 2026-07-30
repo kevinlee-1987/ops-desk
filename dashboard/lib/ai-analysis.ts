@@ -3,17 +3,31 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import db, { initializeDatabase } from "@/lib/db";
 import { getDashboardSnapshot, normalizeRangeDays, type DateRangeDays } from "@/lib/dashboard-data";
+import { AI_KEY_PURPOSE, openCredential, sealCredential } from "@/lib/secrets";
 import type { AiAnalysis, AiProvider } from "@/lib/types";
 
 type ProviderRow = { id: string; name: string; protocol: "responses" | "chat_completions" | "deepseek" | "gemini"; endpoint: string; api_key: string; model: string; enabled: number };
+
+/**
+ * 模型 API key 落库前密封。
+ *
+ * 多租户下这一列装的是**别人的**凭证,不该跟单人版一样明文躺在 sqlite 文件里 ——
+ * Reacho token 早就密封了,这里补齐。接口从来只回 `hasApiKey`、不回原值,所以这
+ * 纯粹是 at-rest 的事。已经落库的明文由 lib/db.ts 的 sealExistingAiKeys 就地回填。
+ */
+const sealApiKey = (raw: string) => sealCredential(raw, AI_KEY_PURPOSE);
+const openApiKey = (stored: string) => openCredential(stored, AI_KEY_PURPOSE);
 
 function mapProvider(row: ProviderRow): AiProvider {
   return { id: row.id, name: row.name, protocol: row.protocol, endpoint: row.endpoint, model: row.model, enabled: Boolean(row.enabled), hasApiKey: Boolean(row.api_key) };
 }
 
+/** 取行时就把 key 解出来，调用方拿到的 `api_key` 始终是可以直接用的明文。 */
 function getProviderRow(id: string) {
   initializeDatabase();
-  return db.prepare("SELECT id,name,protocol,endpoint,api_key,model,enabled FROM ai_providers WHERE id=? AND enabled=1").get(id) as ProviderRow | undefined;
+  const row = db.prepare("SELECT id,name,protocol,endpoint,api_key,model,enabled FROM ai_providers WHERE id=? AND enabled=1").get(id) as ProviderRow | undefined;
+  if (row) row.api_key = openApiKey(row.api_key);
+  return row;
 }
 
 export function getAiProviders(): AiProvider[] {
@@ -26,7 +40,7 @@ export function addAiProvider(input: { name: string; protocol: "responses" | "ch
   const id = randomUUID();
   const now = new Date().toISOString();
   const endpoint = input.endpoint.replace(/\/$/, "");
-  db.prepare("INSERT INTO ai_providers (id,name,protocol,endpoint,api_key,model,enabled,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)").run(id, input.name, input.protocol, endpoint, input.apiKey, input.model, 1, now, now);
+  db.prepare("INSERT INTO ai_providers (id,name,protocol,endpoint,api_key,model,enabled,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)").run(id, input.name, input.protocol, endpoint, sealApiKey(input.apiKey), input.model, 1, now, now);
   return mapProvider({ id, name: input.name, protocol: input.protocol, endpoint, api_key: input.apiKey, model: input.model, enabled: 1 });
 }
 
@@ -70,7 +84,8 @@ function analysisPrompt(language: "zh" | "en") {
 export async function createAiAnalysis(input: { providerId: string; siteId: string; days?: number; language: "zh" | "en" }): Promise<AiAnalysis> {
   const provider = getProviderRow(input.providerId);
   if (!provider) throw new Error("Selected AI provider is unavailable.");
-  if (!provider.api_key) throw new Error("This AI provider has no API key.");
+  // 解不开的密文也会落到这里(换过 OPS_DESK_SESSION_SECRET),所以文案要指向「重填一次」。
+  if (!provider.api_key) throw new Error("This AI provider has no usable API key — re-enter it.");
   const days: DateRangeDays = normalizeRangeDays(input.days);
   const snapshot = getDashboardSnapshot(input.siteId, days);
   const site = snapshot.sites.find((item) => item.id === input.siteId);

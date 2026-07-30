@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
 import { mkdirSync } from "node:fs";
 import { authMode } from "@/lib/auth";
+import { AI_KEY_PURPOSE, SEALED_PREFIX, seal, sealingAvailable } from "@/lib/secrets";
 import { currentTenantId } from "@/lib/tenant-context";
 const storageDir=process.env.OPS_DESK_DATA_DIR||path.join(process.cwd(),"data");
 mkdirSync(storageDir,{recursive:true});
@@ -98,7 +99,25 @@ function ensureSchema(name: string) { if(migrated.has(name)) return; const conn=
  // 「回过了」和「什么时候回的」是两件事：从 CRM 同步来的线索能确定前者、拿不到后者。
  // 只有 first_response_at 的话，要么误报超时未响应，要么被迫编一个时间。
  addColumn(conn, "leads", "responded", "INTEGER NOT NULL DEFAULT 0");
+ sealExistingAiKeys(conn);
  migrated.add(name); }
+
+/**
+ * 把迁移前明文写下的模型 API key 就地密封。每个库跑一次(跟着 ensureSchema)。
+ *
+ * 读取侧两种形态都认(见 lib/ai-analysis 的 openApiKey),所以这一步只是让**已经**
+ * 落库的那些不再以明文留在文件里 —— 多租户下它们是别人的凭证。
+ * 没配密钥就跳过:single 模式不要求配,那时明文本来就是既定行为。
+ */
+function sealExistingAiKeys(conn: DatabaseSync) {
+  if (!sealingAvailable()) return;
+  const rows = conn
+    .prepare("SELECT id,api_key FROM ai_providers WHERE api_key<>'' AND api_key NOT LIKE ?")
+    .all(`${SEALED_PREFIX}%`) as Array<{ id: string; api_key: string }>;
+  if (!rows.length) return;
+  const update = conn.prepare("UPDATE ai_providers SET api_key=? WHERE id=?");
+  for (const row of rows) update.run(seal(row.api_key, AI_KEY_PURPOSE), row.id);
+}
 
 /**
  * 业务代码里的 `db` —— 每次属性访问才解析到当前租户的连接。

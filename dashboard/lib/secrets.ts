@@ -12,6 +12,22 @@ import { createCipheriv, createDecipheriv, hkdfSync, randomBytes, timingSafeEqua
 
 const VERSION = "v1";
 
+/** 租户自己填的模型 API key。放这儿是为了让 lib/db.ts 的回填迁移也能用同一个用途串。 */
+export const AI_KEY_PURPOSE = "ai-provider-key";
+
+/** 密文一律以此开头 —— 用来把「已密封」和「迁移前写下的明文」区分开。 */
+export const SEALED_PREFIX = `${VERSION}.`;
+
+/**
+ * 有没有配密钥。
+ *
+ * single 模式不要求配 `OPS_DESK_SESSION_SECRET`(没有会话、没有 token 要存),所以
+ * 密封只能是「能封就封」而不是「必须封」——否则现有单人部署一保存 AI provider 就抛错。
+ */
+export function sealingAvailable(): boolean {
+  return (process.env.OPS_DESK_SESSION_SECRET ?? "").length >= 32;
+}
+
 /** 每个用途派生独立的 key —— 会话 cookie 的密文永远解不开 token 表的行,反之亦然。 */
 function keyFor(purpose: string): Buffer {
   const secret = process.env.OPS_DESK_SESSION_SECRET ?? "";
@@ -56,6 +72,28 @@ export function openJson<T>(sealed: string, purpose: string): T | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * 「能封就封」的凭证落库 —— 给那些在 single 模式下也要能用的列(目前是模型 API key)。
+ *
+ * 与 seal 的区别只有一条:没配 OPS_DESK_SESSION_SECRET 时返回明文而不是抛错。
+ * single 模式本就不要求配那个密钥(没有会话、没有 token 要存),强行密封会让现有
+ * 单人部署一保存 provider 就炸。
+ */
+export function sealCredential(raw: string, purpose: string): string {
+  return sealingAvailable() ? seal(raw, purpose) : raw;
+}
+
+/**
+ * 读回凭证。密文和迁移前写下的明文都认 —— 靠 v1. 前缀区分。
+ *
+ * 解不开返回空串(换过 SESSION_SECRET 就是这种情况),让调用方走「没有可用 key」
+ * 那条路提示重填,而不是把一段解不开的密文当 key 发出去。
+ */
+export function openCredential(stored: string, purpose: string): string {
+  if (!stored.startsWith(SEALED_PREFIX)) return stored;
+  return open(stored, purpose) ?? "";
 }
 
 /** OAuth state 比对。长度不等时 timingSafeEqual 会抛,所以先挡掉。 */
