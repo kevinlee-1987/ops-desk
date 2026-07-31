@@ -72,9 +72,14 @@ rm -rf /tmp/ops-desk-src && mkdir -p /tmp/ops-desk-src
 tar -xzf /tmp/ops-desk-src.tgz -C /tmp/ops-desk-src
 # 保险：确认打包时没把凭证带上
 ls -a /tmp/ops-desk-src | grep -qE "^\.env$|^credentials$|^data$" && echo "!!! 含敏感文件，中止" && exit 1
-sudo rsync -a --delete /tmp/ops-desk-src/ /opt/ops-desk/
+sudo rsync -a --delete --exclude=node_modules --exclude=.next /tmp/ops-desk-src/ /opt/ops-desk/
 sudo chown -R opsdesk:opsdesk /opt/ops-desk'
 ```
+
+**那两个 `--exclude` 不能省。** 打包时已经排除了 `node_modules` 和 `.next`，所以
+`--delete` 会把服务器上这两个目录整个清掉 —— 等于每次部署都强制全量 `npm ci`
+（这台机只有 2 核），而且旧构建在新构建完成之前就没了，中间那几分钟服务是坏的。
+排除掉之后，`npm ci` 走增量、旧构建撑到新构建覆盖它为止。
 
 Linux/macOS 上可以直接一步 rsync：
 

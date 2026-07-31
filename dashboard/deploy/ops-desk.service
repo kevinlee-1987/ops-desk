@@ -25,6 +25,11 @@ ExecStart=/opt/node-24/bin/node node_modules/next/dist/bin/next start -H 127.0.0
 Restart=on-failure
 RestartSec=5
 
+# `next start` 不处理 SIGTERM，收到就直接退，退出码 143（128+15）。不声明的话
+# 每次 `systemctl stop` / 重启都会把单元记成 failed，日志里留一条看着像崩溃的记录，
+# 而实际上是正常停止 —— 排查真故障时这条噪音很误导人。
+SuccessExitStatus=143
+
 # The app writes only to its data dir; everything else can stay read-only.
 NoNewPrivileges=true
 PrivateTmp=true
