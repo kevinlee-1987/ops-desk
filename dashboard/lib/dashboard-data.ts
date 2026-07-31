@@ -91,7 +91,9 @@ export function deleteSite(id: string, confirmDomain: string): { status: "delete
   if (confirmDomain.trim().toLowerCase() !== site.domain.toLowerCase()) {
     return { status: "mismatch", message: "Type the exact domain (" + site.domain + ") to confirm deletion." };
   }
-  const tables = ["ga_daily_metrics", "ga_page_metrics", "ga_channel_metrics", "ga_event_metrics", "ga_country_metrics", "ga_source_metrics", "ga_device_metrics",
+  // 漏一张表就是留下孤儿行：单租户模式下 seedSite 用的是固定 id，删站之后重新种同一个
+  // id，上一轮留下的数据会原样复活挂到新站点上。加新指标表时记得同步加进来。
+  const tables = ["ga_daily_metrics", "ga_page_metrics", "ga_channel_metrics", "ga_event_metrics", "ga_country_metrics", "ga_source_metrics", "ga_device_metrics", "ga_outbound_clicks",
     "gsc_daily_metrics", "gsc_query_metrics", "gsc_page_metrics", "gsc_query_window_metrics", "gsc_page_window_metrics", "gsc_query_page_metrics",
     "url_inspections", "sitemap_status", "keyword_catalog", "keyword_trend_metrics", "leads", "orders", "data_import_runs", "sync_runs", "alerts"];
   // lead_stage_events 挂在 leads 上，要先删它再删 leads，否则会留下孤儿行。
