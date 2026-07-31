@@ -76,9 +76,38 @@ function outputText(value: unknown): string {
   return "";
 }
 
+/**
+ * 分析指令。
+ *
+ * 原来的版本给了配额:「3-5 条洞察」「14 天内跨获客/落地页/SEO/转化四个方向的建议」。
+ * 配额是这类 prompt 最大的问题 —— 数据只支持一条时，模型不会说「只有一条」，它会
+ * 凑够三条，而凑出来的那两条读起来跟真的一模一样。本站是低量级 B2B（月询盘个位数），
+ * 绝大多数周期里数据本来就支撑不了三条结论。
+ *
+ * 所以这一版:取消下限、每条结论必须挂着它依据的数字、明令禁止「不看数据也能写出来」
+ * 的通用建议。对齐的是 lib/weekly-report.ts 那份规则周报的做法（每条待办后面跟着
+ * 它用到的原始数字），让两种产出在可信度上是同一个标准。
+ */
 function analysisPrompt(language: "zh" | "en") {
   const outputLanguage = language === "zh" ? "Simplified Chinese" : "English";
-  return "You are a senior B2B growth analyst. Analyze only the supplied GA4 and Search Console data. Do not invent missing facts. Return concise Markdown in " + outputLanguage + " with: (1) one executive conclusion; (2) 3-5 prioritized insights, each with clear data evidence; (3) executable 14-day recommendations across acquisition, landing pages, SEO/CTR and conversion events; and (4) data that should be verified or collected next. Explicitly flag small samples, missing events and Search Console reporting latency.";
+  return [
+    "You are a senior B2B growth analyst reviewing one small B2B site. Analyze ONLY the supplied GA4 and Search Console data.",
+    "",
+    "Hard rules:",
+    "- Every claim must name the specific number it rests on. No number, no claim.",
+    "- There is no minimum number of findings. If the data supports two, give two. If it supports none, say so plainly — \"this period is inconclusive\" is a valid and useful answer.",
+    "- Never write advice that could have been written without seeing this data. Generic growth advice (\"improve CTR\", \"add more content\") is worse than silence: it reads as insight while carrying none.",
+    "- This is a low-volume B2B site — a handful of conversions per period is normal and expected. Treat small differences as noise unless the absolute numbers are large enough to act on, and say when they are not.",
+    "- Search Console data lags several days. Do not read the most recent days as a trend.",
+    "",
+    "Return concise Markdown in " + outputLanguage + " with exactly these sections:",
+    "1. Bottom line — one short paragraph, or an explicit statement that the period is inconclusive and why.",
+    "2. Findings supported by the data — each one carrying its number and the window it covers.",
+    "3. Recommendations — only actions that follow from section 2, each naming the finding it comes from.",
+    "4. Data gaps — what is missing, too thin, or unreliable to judge on, and what to collect next.",
+    "",
+    "If you are about to write something in section 3 that does not trace back to a finding in section 2, delete it instead.",
+  ].join("\n");
 }
 
 export async function createAiAnalysis(input: { providerId: string; siteId: string; days?: number; language: "zh" | "en" }): Promise<AiAnalysis> {
