@@ -106,47 +106,72 @@ async function runSiteSync(siteId: string): Promise<SiteSyncResult> {
     const deviceRows = device.data.rows ?? [];
     const outboundRows = outbound.data.rows ?? [];
 
-    const saveDaily = db.prepare("INSERT INTO ga_daily_metrics (site_id,date,users,sessions,page_views,engagement_rate,conversions) VALUES (?,?,?,?,?,?,?) ON CONFLICT(site_id,date) DO UPDATE SET users=excluded.users,sessions=excluded.sessions,page_views=excluded.page_views,engagement_rate=excluded.engagement_rate,conversions=excluded.conversions");
+    // GA4 会把新会话临时归为 Unassigned，数日后完成归因——这些行从之后的 API 响应里
+    // **整行消失**。只 upsert 从不删除的话，消失的行永久滞留，渠道等维度的求和会比
+    // 日汇总虚高（2026-08-01 在 eland-bag 上实测连续五天 +5..+16 sessions）。
+    // 请求本就是 90 天全量重拉，所以写入前先清掉响应覆盖的窗口，历史幽灵行随第一次
+    // 同步自愈。ga_daily_metrics 不清：date 行永远在响应里，upsert 足够。
+    //
+    // 删除边界取响应里实际返回的最早日期，而不是本地推算的「90 天前」——GA 的
+    // 90daysAgo 按属性时区解析，本地按 UTC 多算一天就会删掉 API 不再返回的一天，
+    // 在窗口边缘永久打洞；少删只是让一条 90 天前的幽灵行多活几天，等窗口滑过去。
+    const gaDimensionTables = ["ga_page_metrics", "ga_channel_metrics", "ga_event_metrics", "ga_country_metrics", "ga_source_metrics", "ga_device_metrics", "ga_outbound_clicks"];
+    let windowStart: string | null = null;
     for (const row of dailyRows) {
-      const values = row.metricValues ?? [];
-      saveDaily.run(site.id, day(row.dimensionValues?.[0]?.value ?? ""), Number(values[0]?.value ?? 0), Number(values[1]?.value ?? 0), Number(values[2]?.value ?? 0), Number(values[3]?.value ?? 0), Number(values[4]?.value ?? 0));
+      const date = day(row.dimensionValues?.[0]?.value ?? "");
+      if (date && (!windowStart || date < windowStart)) windowStart = date;
     }
-    const savePage = db.prepare("INSERT INTO ga_page_metrics (site_id,date,page_path,users,sessions,page_views,conversions) VALUES (?,?,?,?,?,?,?) ON CONFLICT(site_id,date,page_path) DO UPDATE SET users=excluded.users,sessions=excluded.sessions,page_views=excluded.page_views,conversions=excluded.conversions");
-    for (const row of pageRows) {
-      const values = row.metricValues ?? [];
-      savePage.run(site.id, day(row.dimensionValues?.[0]?.value ?? ""), row.dimensionValues?.[1]?.value ?? "/", Number(values[0]?.value ?? 0), Number(values[1]?.value ?? 0), Number(values[2]?.value ?? 0), Number(values[3]?.value ?? 0));
-    }
-    const saveChannel = db.prepare("INSERT INTO ga_channel_metrics (site_id,date,channel,users,sessions,conversions) VALUES (?,?,?,?,?,?) ON CONFLICT(site_id,date,channel) DO UPDATE SET users=excluded.users,sessions=excluded.sessions,conversions=excluded.conversions");
-    for (const row of channelRows) {
-      const values = row.metricValues ?? [];
-      saveChannel.run(site.id, day(row.dimensionValues?.[0]?.value ?? ""), row.dimensionValues?.[1]?.value ?? "(not set)", Number(values[0]?.value ?? 0), Number(values[1]?.value ?? 0), Number(values[2]?.value ?? 0));
-    }
-    const saveEvent = db.prepare("INSERT INTO ga_event_metrics (site_id,date,event_name,event_count,users) VALUES (?,?,?,?,?) ON CONFLICT(site_id,date,event_name) DO UPDATE SET event_count=excluded.event_count,users=excluded.users");
-    for (const row of eventRows) {
-      const values = row.metricValues ?? [];
-      saveEvent.run(site.id, day(row.dimensionValues?.[0]?.value ?? ""), row.dimensionValues?.[1]?.value ?? "(not set)", Number(values[0]?.value ?? 0), Number(values[1]?.value ?? 0));
-    }
-    const saveCountry = db.prepare("INSERT INTO ga_country_metrics (site_id,date,country,continent,users,sessions,conversions) VALUES (?,?,?,?,?,?,?) ON CONFLICT(site_id,date,country) DO UPDATE SET continent=excluded.continent,users=excluded.users,sessions=excluded.sessions,conversions=excluded.conversions");
-    for (const row of countryRows) {
-      const values = row.metricValues ?? [];
-      saveCountry.run(site.id, day(row.dimensionValues?.[0]?.value ?? ""), row.dimensionValues?.[1]?.value ?? "(not set)", row.dimensionValues?.[2]?.value ?? null, Number(values[0]?.value ?? 0), Number(values[1]?.value ?? 0), Number(values[2]?.value ?? 0));
-    }
-    const saveSource = db.prepare("INSERT INTO ga_source_metrics (site_id,date,source,medium,users,sessions,conversions) VALUES (?,?,?,?,?,?,?) ON CONFLICT(site_id,date,source,medium) DO UPDATE SET users=excluded.users,sessions=excluded.sessions,conversions=excluded.conversions");
-    for (const row of sourceRows) {
-      const values = row.metricValues ?? [];
-      saveSource.run(site.id, day(row.dimensionValues?.[0]?.value ?? ""), row.dimensionValues?.[1]?.value ?? "(direct)", row.dimensionValues?.[2]?.value ?? "(none)", Number(values[0]?.value ?? 0), Number(values[1]?.value ?? 0), Number(values[2]?.value ?? 0));
-    }
-    const saveDevice = db.prepare("INSERT INTO ga_device_metrics (site_id,date,device,users,sessions,conversions) VALUES (?,?,?,?,?,?) ON CONFLICT(site_id,date,device) DO UPDATE SET users=excluded.users,sessions=excluded.sessions,conversions=excluded.conversions");
-    for (const row of deviceRows) {
-      const values = row.metricValues ?? [];
-      saveDevice.run(site.id, day(row.dimensionValues?.[0]?.value ?? ""), row.dimensionValues?.[1]?.value ?? "(not set)", Number(values[0]?.value ?? 0), Number(values[1]?.value ?? 0), Number(values[2]?.value ?? 0));
-    }
-    const saveOutbound = db.prepare("INSERT INTO ga_outbound_clicks (site_id,date,link_domain,channel,events,users) VALUES (?,?,?,?,?,?) ON CONFLICT(site_id,date,link_domain,channel) DO UPDATE SET events=excluded.events,users=excluded.users");
-    for (const row of outboundRows) {
-      const values = row.metricValues ?? [];
-      const domain = row.dimensionValues?.[1]?.value ?? "";
-      if (!domain || domain === "(not set)") continue;
-      saveOutbound.run(site.id, day(row.dimensionValues?.[0]?.value ?? ""), domain, row.dimensionValues?.[2]?.value ?? "(not set)", Number(values[0]?.value ?? 0), Number(values[1]?.value ?? 0));
+
+    // 删与插必须在同一个事务里：只删不插的中间态一旦落盘，同步失败就等于清空了 90 天维度数据。
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      if (windowStart) for (const table of gaDimensionTables) db.prepare("DELETE FROM " + table + " WHERE site_id=? AND date>=?").run(site.id, windowStart);
+      const saveDaily = db.prepare("INSERT INTO ga_daily_metrics (site_id,date,users,sessions,page_views,engagement_rate,conversions) VALUES (?,?,?,?,?,?,?) ON CONFLICT(site_id,date) DO UPDATE SET users=excluded.users,sessions=excluded.sessions,page_views=excluded.page_views,engagement_rate=excluded.engagement_rate,conversions=excluded.conversions");
+      for (const row of dailyRows) {
+        const values = row.metricValues ?? [];
+        saveDaily.run(site.id, day(row.dimensionValues?.[0]?.value ?? ""), Number(values[0]?.value ?? 0), Number(values[1]?.value ?? 0), Number(values[2]?.value ?? 0), Number(values[3]?.value ?? 0), Number(values[4]?.value ?? 0));
+      }
+      const savePage = db.prepare("INSERT INTO ga_page_metrics (site_id,date,page_path,users,sessions,page_views,conversions) VALUES (?,?,?,?,?,?,?) ON CONFLICT(site_id,date,page_path) DO UPDATE SET users=excluded.users,sessions=excluded.sessions,page_views=excluded.page_views,conversions=excluded.conversions");
+      for (const row of pageRows) {
+        const values = row.metricValues ?? [];
+        savePage.run(site.id, day(row.dimensionValues?.[0]?.value ?? ""), row.dimensionValues?.[1]?.value ?? "/", Number(values[0]?.value ?? 0), Number(values[1]?.value ?? 0), Number(values[2]?.value ?? 0), Number(values[3]?.value ?? 0));
+      }
+      const saveChannel = db.prepare("INSERT INTO ga_channel_metrics (site_id,date,channel,users,sessions,conversions) VALUES (?,?,?,?,?,?) ON CONFLICT(site_id,date,channel) DO UPDATE SET users=excluded.users,sessions=excluded.sessions,conversions=excluded.conversions");
+      for (const row of channelRows) {
+        const values = row.metricValues ?? [];
+        saveChannel.run(site.id, day(row.dimensionValues?.[0]?.value ?? ""), row.dimensionValues?.[1]?.value ?? "(not set)", Number(values[0]?.value ?? 0), Number(values[1]?.value ?? 0), Number(values[2]?.value ?? 0));
+      }
+      const saveEvent = db.prepare("INSERT INTO ga_event_metrics (site_id,date,event_name,event_count,users) VALUES (?,?,?,?,?) ON CONFLICT(site_id,date,event_name) DO UPDATE SET event_count=excluded.event_count,users=excluded.users");
+      for (const row of eventRows) {
+        const values = row.metricValues ?? [];
+        saveEvent.run(site.id, day(row.dimensionValues?.[0]?.value ?? ""), row.dimensionValues?.[1]?.value ?? "(not set)", Number(values[0]?.value ?? 0), Number(values[1]?.value ?? 0));
+      }
+      const saveCountry = db.prepare("INSERT INTO ga_country_metrics (site_id,date,country,continent,users,sessions,conversions) VALUES (?,?,?,?,?,?,?) ON CONFLICT(site_id,date,country) DO UPDATE SET continent=excluded.continent,users=excluded.users,sessions=excluded.sessions,conversions=excluded.conversions");
+      for (const row of countryRows) {
+        const values = row.metricValues ?? [];
+        saveCountry.run(site.id, day(row.dimensionValues?.[0]?.value ?? ""), row.dimensionValues?.[1]?.value ?? "(not set)", row.dimensionValues?.[2]?.value ?? null, Number(values[0]?.value ?? 0), Number(values[1]?.value ?? 0), Number(values[2]?.value ?? 0));
+      }
+      const saveSource = db.prepare("INSERT INTO ga_source_metrics (site_id,date,source,medium,users,sessions,conversions) VALUES (?,?,?,?,?,?,?) ON CONFLICT(site_id,date,source,medium) DO UPDATE SET users=excluded.users,sessions=excluded.sessions,conversions=excluded.conversions");
+      for (const row of sourceRows) {
+        const values = row.metricValues ?? [];
+        saveSource.run(site.id, day(row.dimensionValues?.[0]?.value ?? ""), row.dimensionValues?.[1]?.value ?? "(direct)", row.dimensionValues?.[2]?.value ?? "(none)", Number(values[0]?.value ?? 0), Number(values[1]?.value ?? 0), Number(values[2]?.value ?? 0));
+      }
+      const saveDevice = db.prepare("INSERT INTO ga_device_metrics (site_id,date,device,users,sessions,conversions) VALUES (?,?,?,?,?,?) ON CONFLICT(site_id,date,device) DO UPDATE SET users=excluded.users,sessions=excluded.sessions,conversions=excluded.conversions");
+      for (const row of deviceRows) {
+        const values = row.metricValues ?? [];
+        saveDevice.run(site.id, day(row.dimensionValues?.[0]?.value ?? ""), row.dimensionValues?.[1]?.value ?? "(not set)", Number(values[0]?.value ?? 0), Number(values[1]?.value ?? 0), Number(values[2]?.value ?? 0));
+      }
+      const saveOutbound = db.prepare("INSERT INTO ga_outbound_clicks (site_id,date,link_domain,channel,events,users) VALUES (?,?,?,?,?,?) ON CONFLICT(site_id,date,link_domain,channel) DO UPDATE SET events=excluded.events,users=excluded.users");
+      for (const row of outboundRows) {
+        const values = row.metricValues ?? [];
+        const domain = row.dimensionValues?.[1]?.value ?? "";
+        if (!domain || domain === "(not set)") continue;
+        saveOutbound.run(site.id, day(row.dimensionValues?.[0]?.value ?? ""), domain, row.dimensionValues?.[2]?.value ?? "(not set)", Number(values[0]?.value ?? 0), Number(values[1]?.value ?? 0));
+      }
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
     }
     finish(gaRun, "success", dailyRows.length + pageRows.length + channelRows.length + eventRows.length + countryRows.length + sourceRows.length + deviceRows.length + outboundRows.length, null);
     messages.push("GA4: " + dailyRows.length + " daily, " + pageRows.length + " landing-page, " + channelRows.length + " channel, " + eventRows.length + " event, " + countryRows.length + " country, " + sourceRows.length + " source, " + deviceRows.length + " device, " + outboundRows.length + " outbound-click rows");
