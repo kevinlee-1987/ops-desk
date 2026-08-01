@@ -2,7 +2,8 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import db, { initializeDatabase } from "@/lib/db";
-import { getDashboardSnapshot, normalizeRangeDays, type DateRangeDays } from "@/lib/dashboard-data";
+import { normalizeRangeDays, type DateRangeDays } from "@/lib/dashboard-data";
+import { comparisonWindows } from "@/lib/dates";
 import { AI_KEY_PURPOSE, openCredential, sealCredential } from "@/lib/secrets";
 import type { AiAnalysis, AiProvider } from "@/lib/types";
 
@@ -91,7 +92,8 @@ function outputText(value: unknown): string {
 function analysisPrompt(language: "zh" | "en") {
   const outputLanguage = language === "zh" ? "Simplified Chinese" : "English";
   return [
-    "You are a senior B2B growth analyst reviewing one small B2B site. Analyze ONLY the supplied GA4 and Search Console data.",
+    "You are a senior B2B growth analyst reviewing one small B2B site. Analyze ONLY the supplied data: daily GA4 and Search Console rows, query-page detail, and raw inquiry/order records.",
+    "The data covers the current period AND the immediately preceding period of equal length — use the previous period as the comparison baseline.",
     "",
     "Hard rules:",
     "- Every claim must name the specific number it rests on. No number, no claim.",
@@ -110,28 +112,72 @@ function analysisPrompt(language: "zh" | "en") {
   ].join("\n");
 }
 
+/**
+ * 给模型的不再是聚合快照，而是分析窗口（含等长对比期）内的**全量明细行**。
+ *
+ * 依据是量级：生产库所有指标表加起来才一万多行，一个 90 天窗口的明细轻松放进一次
+ * 调用的上下文。预聚合丢掉的正是分析要用的东西——逐日走势、query×page 组合、单条
+ * 询盘的原文。数据小到塞得下时，取舍就不该发生在取数这一步。
+ *
+ * 维度表仍设上限兜底（数据涨了也不至于把请求撑爆），截断时写进 notes 让模型知道
+ * 自己看到的不是全部。
+ */
 export async function createAiAnalysis(input: { providerId: string; siteId: string; days?: number; language: "zh" | "en" }): Promise<AiAnalysis> {
   const provider = getProviderRow(input.providerId);
   if (!provider) throw new Error("Selected AI provider is unavailable.");
   // 解不开的密文也会落到这里(换过 OPS_DESK_SESSION_SECRET),所以文案要指向「重填一次」。
   if (!provider.api_key) throw new Error("This AI provider has no usable API key — re-enter it.");
   const days: DateRangeDays = normalizeRangeDays(input.days);
-  const snapshot = getDashboardSnapshot(input.siteId, days);
-  const site = snapshot.sites.find((item) => item.id === input.siteId);
+  initializeDatabase();
+  const site = db.prepare("SELECT id,name,domain,currency,target_country,timezone FROM sites WHERE id=?").get(input.siteId) as { id: string; name: string; domain: string; currency: string; target_country: string; timezone: string } | undefined;
   if (!site) throw new Error("Selected site was not found.");
 
+  // 窗口边界按站点时区切，和周报同一套规则；对比期紧贴当前期、等长。
+  const range = comparisonWindows(days, site.timezone);
+  const notes: string[] = ["Search Console data is normally delayed by several days.", "All rows are raw daily records, not aggregates. Dates are in the site's timezone (" + site.timezone + ")."];
+
+  // 明细行的兜底上限：截断必须留痕，否则模型会把「看到的」当成「全部的」。
+  const capped = <T>(label: string, rows: T[], cap: number) => {
+    if (rows.length <= cap) return rows;
+    notes.push(label + ": showing " + cap + " of " + rows.length + " rows (ordered by volume, tail truncated).");
+    return rows.slice(0, cap);
+  };
+  const daily = (table: string, columns: string) =>
+    db.prepare("SELECT " + columns + " FROM " + table + " WHERE site_id=? AND date>=? AND date<=? ORDER BY date").all(input.siteId, range.previousStart, range.end);
+  // 维度表按量排序再截断，砍掉的是长尾而不是随机行。
+  const dimension = (label: string, table: string, columns: string, order: string, cap: number) =>
+    capped(label, db.prepare("SELECT " + columns + " FROM " + table + " WHERE site_id=? AND date>=? AND date<=? ORDER BY " + order + " DESC").all(input.siteId, range.previousStart, range.end), cap);
+
+  // query×page 是快照表：只取最新一期快照，窗口天数对齐分析窗口（28 天快照兜底）。
+  const qpSnapshot = db.prepare("SELECT snapshot_date,window_days FROM gsc_query_page_metrics WHERE site_id=? AND window_days IN (?,28) ORDER BY snapshot_date DESC, window_days=? DESC LIMIT 1").get(input.siteId, days, days) as { snapshot_date: string; window_days: number } | undefined;
+  const queryPages = qpSnapshot
+    ? capped("queryPages", db.prepare("SELECT query,page_url,clicks,impressions,ctr,average_position FROM gsc_query_page_metrics WHERE site_id=? AND snapshot_date=? AND window_days=? ORDER BY impressions DESC").all(input.siteId, qpSnapshot.snapshot_date, qpSnapshot.window_days), 1500)
+    : [];
+  if (qpSnapshot) notes.push("queryPages is a single Search Console snapshot dated " + qpSnapshot.snapshot_date + " covering the trailing " + qpSnapshot.window_days + " days.");
+
+  // 询盘给原文（message 截断防个别超长粘贴），邮箱/电话与分析无关，不送出门。
+  const leads = db.prepare("SELECT created_at,company,country,message,landing_page,referrer,channel,utm_source,utm_medium,utm_campaign,keyword,product_line,stage,qualified,estimated_amount,currency,first_response_at FROM leads WHERE site_id=? AND created_at>=? AND created_at<=? ORDER BY created_at").all(input.siteId, range.previousStart + "T00:00:00.000Z", range.end + "T23:59:59.999Z") as Array<Record<string, unknown>>;
+  for (const lead of leads) if (typeof lead.message === "string" && lead.message.length > 500) lead.message = lead.message.slice(0, 500) + "…";
+  const orders = db.prepare("SELECT ordered_at,lead_id,amount,currency,status FROM orders WHERE site_id=? AND ordered_at>=? AND ordered_at<=? ORDER BY ordered_at").all(input.siteId, range.previousStart + "T00:00:00.000Z", range.end + "T23:59:59.999Z");
+
   const report = {
-    site: { name: site.name, domain: site.domain },
-    periodDays: days,
+    site: { name: site.name, domain: site.domain, targetCountry: site.target_country, currency: site.currency },
+    window: { current: { start: range.start, end: range.end }, previous: { start: range.previousStart, end: range.previousEnd } },
     generatedAt: new Date().toISOString(),
-    totals: snapshot.totals,
-    trend: snapshot.trafficTrend,
-    trafficSources: snapshot.trafficSources,
-    topLandingPages: snapshot.landingPages,
-    events: snapshot.events,
-    keywords: snapshot.keywords,
-    seoLandingPages: snapshot.seoPages,
-    notes: ["Search Console data is normally delayed by several days.", "Metrics are aggregated from the selected time range."],
+    gaDaily: daily("ga_daily_metrics", "date,users,sessions,page_views,engagement_rate,conversions"),
+    gscDaily: daily("gsc_daily_metrics", "date,clicks,impressions,ctr,average_position"),
+    gaChannelDaily: dimension("gaChannelDaily", "ga_channel_metrics", "date,channel,users,sessions,conversions", "users", 1000),
+    gaSourceDaily: dimension("gaSourceDaily", "ga_source_metrics", "date,source,medium,users,sessions,conversions", "users", 1000),
+    gaCountryDaily: dimension("gaCountryDaily", "ga_country_metrics", "date,country,users,sessions,conversions", "users", 1000),
+    gaDeviceDaily: dimension("gaDeviceDaily", "ga_device_metrics", "date,device,users,sessions,conversions", "users", 500),
+    gaEventDaily: dimension("gaEventDaily", "ga_event_metrics", "date,event_name,event_count,users", "event_count", 1000),
+    gaPageDaily: dimension("gaPageDaily", "ga_page_metrics", "date,page_path,users,sessions,page_views,conversions", "page_views", 1500),
+    gscQueryDaily: dimension("gscQueryDaily", "gsc_query_metrics", "date,query,clicks,impressions,ctr,average_position", "impressions", 1500),
+    gscPageDaily: dimension("gscPageDaily", "gsc_page_metrics", "date,page_url,clicks,impressions,ctr,average_position", "impressions", 1500),
+    queryPages,
+    leads,
+    orders,
+    notes,
   };
   const instructions = analysisPrompt(input.language);
   const reportText = JSON.stringify(report);
