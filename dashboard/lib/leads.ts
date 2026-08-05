@@ -61,6 +61,42 @@ function normalizeDate(value: string | null): string {
 
 export type UpsertResult = { status: "created" | "updated"; leadId: string };
 
+type ExistingLead = {
+  id: string;
+  stage: string;
+  utm_source: string | null;
+  utm_medium: string | null;
+  referrer: string | null;
+  landing_page: string | null;
+};
+
+const SELECT_EXISTING = "SELECT id,stage,utm_source,utm_medium,referrer,landing_page FROM leads";
+
+/**
+ * 找出这条投递对应的既有询盘，三级：本源的 external_id → 别名 → 同站点同邮箱。
+ *
+ * 第三级是关键：同一个客户会从两条路进来 —— 网站表单落进 D1（带 UTM、落地页），
+ * 销售把他录进 Reacho（带阶段、成交进度）。两边的 external_id 天然不同，只按
+ * external_id 认的话漏斗第一层会凭空翻倍，而「询盘数」正是转化率的分母。
+ *
+ * 认领成功时记一条别名，下次同步就能直接命中，不必再依赖邮箱比对。
+ */
+function resolveExisting(siteId: string, externalId: string, email: string | null): { row: ExistingLead; viaAlias: boolean } | null {
+  const direct = db.prepare(SELECT_EXISTING + " WHERE site_id=? AND external_id=?").get(siteId, externalId) as ExistingLead | undefined;
+  if (direct) return { row: direct, viaAlias: false };
+
+  const alias = db.prepare("SELECT lead_id FROM lead_aliases WHERE site_id=? AND external_id=?").get(siteId, externalId) as { lead_id: string } | undefined;
+  if (alias) {
+    const row = db.prepare(SELECT_EXISTING + " WHERE id=?").get(alias.lead_id) as ExistingLead | undefined;
+    if (row) return { row, viaAlias: false };
+  }
+
+  if (!email) return null;
+  // 最早的那条，让合并后的创建时间落在客户第一次找上门的时刻，而不是被录进 CRM 的时刻。
+  const byEmail = db.prepare(SELECT_EXISTING + " WHERE site_id=? AND email=? ORDER BY created_at LIMIT 1").get(siteId, email) as ExistingLead | undefined;
+  return byEmail ? { row: byEmail, viaAlias: true } : null;
+}
+
 /**
  * 幂等写入：同一 (site_id, external_id) 重复投递只会更新，不会新增。
  * 阶段变化会额外落一条 lead_stage_events，保留阶段历史（PRD 要求可回溯）。
@@ -70,10 +106,36 @@ export function upsertLead(siteId: string, sourceSystem: string, input: LeadInpu
   const now = new Date().toISOString();
   const externalId = text(input.externalId) ?? fingerprint(siteId, input);
   const qualified = Boolean(input.qualified);
-  const stage = normalizeStage(text(input.stage), qualified);
-  const channel = attributeChannel({ utmSource: input.utmSource, utmMedium: input.utmMedium, referrer: input.referrer });
-  const existing = db.prepare("SELECT id,stage FROM leads WHERE site_id=? AND external_id=?").get(siteId, externalId) as { id: string; stage: string } | undefined;
+  const email = text(input.email)?.toLowerCase() ?? null;
+  const resolved = resolveExisting(siteId, externalId, email);
+  const existing = resolved?.row;
   const leadId = existing?.id ?? randomUUID();
+
+  // 渠道按**合并后**的字段算，不是只按这次投递带来的字段。
+  // 下面的 UPDATE 对归因字段一律 COALESCE（新值为空时保留旧值），channel 却是直接
+  // 覆盖 —— 不这样算的话，Reacho 那边一次不带任何 UTM 的同步，就会把网站表单辛苦
+  // 采到的「AI 助手」冲成「未知」。
+  const channel = attributeChannel({
+    utmSource: text(input.utmSource) ?? existing?.utm_source,
+    utmMedium: text(input.utmMedium) ?? existing?.utm_medium,
+    referrer: text(input.referrer) ?? existing?.referrer,
+    landingPage: text(input.landingPage) ?? existing?.landing_page,
+  });
+
+  /**
+   * 「没说阶段」和「阶段是 inquiry」是两回事。
+   *
+   * 网站表单那类来源根本不知道成交进度，它们投递的每一条都是新询盘；把那当成一次
+   * 阶段声明的话，一条已经在 CRM 里推进到「有效询盘」的线索，会被一次例行的网站
+   * 同步打回「询盘」—— 漏斗第二层就这么凭空少一条。生产上真发生过（2026-08-05，
+   * roni@virtueculture.com 被 D1 同步从 qualified 打回 inquiry）。
+   *
+   * 所以只有投递方明确写了阶段才采信；没写就保留既有阶段，新建时才落到默认值。
+   */
+  const declaredStage = text(input.stage);
+  const stage: Stage = declaredStage
+    ? normalizeStage(declaredStage, qualified)
+    : (existing?.stage as Stage | undefined) ?? normalizeStage(null, qualified);
   // 只有投递方明确带了时间才用它；否则新建时取当前时间、重复投递时保留原值，
   // 不能让一次重投把询盘的创建时间挪到今天（那会把它挪进错误的统计窗口）。
   const providedCreatedAt = text(input.createdAt) ? normalizeDate(text(input.createdAt)) : null;
@@ -96,6 +158,13 @@ export function upsertLead(siteId: string, sourceSystem: string, input: LeadInpu
   } else {
     db.prepare("INSERT INTO leads (id,site_id,external_id,source_system,created_at,name,email,company,phone,country,message,landing_page,referrer,utm_source,utm_medium,utm_campaign,utm_term,utm_content,channel,keyword,product_line,owner,stage,qualified,estimated_amount,currency,first_response_at,responded,raw_json,imported_at,updated_at) VALUES (" + new Array(31).fill("?").join(",") + ")")
       .run(leadId, ...values.map((value, position) => position === 3 ? (value ?? now) : value), now, now);
+  }
+
+  // 按邮箱认领来的，记下别名：下次同步直接命中，不再依赖邮箱比对（客户改邮箱、
+  // 或销售在 CRM 里填了另一个联系人，都会让邮箱这条线断掉）。
+  if (resolved?.viaAlias) {
+    db.prepare("INSERT OR IGNORE INTO lead_aliases (site_id,external_id,lead_id,source_system,created_at) VALUES (?,?,?,?,?)")
+      .run(siteId, externalId, leadId, sourceSystem, now);
   }
 
   if (!existing || existing.stage !== stage) {

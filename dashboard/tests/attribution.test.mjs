@@ -10,6 +10,25 @@ test("UTM medium wins over everything else", () => {
   assert.equal(attributeChannel({ utmMedium: "none" }), "Direct");
 });
 
+test("paid social is never filed as paid search", () => {
+  // 领英 / Facebook 加热帖子。判成「付费搜索」的话，这笔钱会记到搜索广告账上。
+  assert.equal(attributeChannel({ utmMedium: "paid_social", utmSource: "linkedin" }), "Paid Social");
+  assert.equal(attributeChannel({ utmMedium: "paidsocial", utmSource: "facebook" }), "Paid Social");
+  // 平台自己的投放参数常写成 cpc，靠来源才能分辨是搜索还是社交
+  assert.equal(attributeChannel({ utmMedium: "cpc", utmSource: "facebook.com" }), "Paid Social");
+  assert.equal(attributeChannel({ utmMedium: "cpc", utmSource: "google" }), "Paid Search");
+  // 自然发帖仍是自然社交
+  assert.equal(attributeChannel({ utmMedium: "social", utmSource: "linkedin" }), "Organic Social");
+  assert.equal(attributeChannel({ utmMedium: "organic_social", utmSource: "facebook" }), "Organic Social");
+});
+
+test("medium matches whole words, not substrings", () => {
+  // 「leadgen」里含 ad，不能因此算成广告
+  assert.equal(attributeChannel({ utmMedium: "leadgen" }), "Referral");
+  assert.equal(attributeChannel({ utmMedium: "ad" }), "Paid Search");
+  assert.equal(attributeChannel({ utmMedium: "banner" }), "Paid Search");
+});
+
 test("falls back to utm_source, then referrer", () => {
   assert.equal(attributeChannel({ utmSource: "google" }), "Organic Search");
   assert.equal(attributeChannel({ utmSource: "chatgpt.com" }), "AI Assistant");
@@ -17,6 +36,26 @@ test("falls back to utm_source, then referrer", () => {
   assert.equal(attributeChannel({ referrer: "https://www.google.com/search?q=x" }), "Organic Search");
   assert.equal(attributeChannel({ referrer: "https://chatgpt.com/c/abc" }), "AI Assistant");
   assert.equal(attributeChannel({ referrer: "https://some-blog.example/post" }), "Referral");
+});
+
+test("landing page query string carries attribution when referrer is stripped", () => {
+  // 线上真实数据（elandmake D1 id=6）：ChatGPT 剥掉了 referrer，投递方只能报
+  // source_host=(direct)，但落地页 URL 上带着 utm_source —— 必须归到 AI 助手。
+  assert.equal(attributeChannel({
+    utmSource: "(direct)",
+    referrer: null,
+    landingPage: "https://elandmake.com/custom-crossbody-bag-supplier-wholesale/?utm_source=chatgpt.com",
+  }), "AI Assistant");
+
+  assert.equal(attributeChannel({ landingPage: "/products/pet-backpack?utm_source=google&utm_medium=cpc" }), "Paid Search");
+  assert.equal(attributeChannel({ landingPage: "https://elandbag.com/?utm_source=linkedin.com" }), "Organic Social");
+  // 投递方明确声明的 utm_source 仍然压过落地页
+  assert.equal(attributeChannel({ utmSource: "bing", landingPage: "https://x.com/?utm_source=chatgpt.com" }), "Organic Search");
+  // 没有 UTM 时，广告点击 ID 也算数，且排在「直接流量」之前
+  assert.equal(attributeChannel({ utmSource: "(direct)", landingPage: "https://elandbag.com/?gclid=EAIaIQ" }), "Paid Search");
+  assert.equal(attributeChannel({ utmSource: "(direct)", landingPage: "https://elandbag.com/" }), "Direct");
+  // fbclid 自然帖和广告都会带，不能据此报付费
+  assert.equal(attributeChannel({ landingPage: "https://elandbag.com/?fbclid=abc" }), "Organic Social");
 });
 
 test("no signal is unknown, never silently Direct", () => {

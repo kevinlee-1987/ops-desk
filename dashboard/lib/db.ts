@@ -3,6 +3,8 @@ import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
 import { mkdirSync } from "node:fs";
 import { authMode } from "@/lib/auth";
+// 纯函数模块，没有反向依赖 —— 归因规则改了之后要靠它重算存量行。
+import { attributeChannel } from "@/lib/attribution";
 import { AI_KEY_PURPOSE, SEALED_PREFIX, seal, sealingAvailable } from "@/lib/secrets";
 import { currentTenantId } from "@/lib/tenant-context";
 const storageDir=process.env.OPS_DESK_DATA_DIR||path.join(process.cwd(),"data");
@@ -83,6 +85,8 @@ function ensureSchema(name: string) { if(migrated.has(name)) return; const conn=
  CREATE TABLE IF NOT EXISTS leads (id TEXT PRIMARY KEY,site_id TEXT NOT NULL,external_id TEXT NOT NULL,source_system TEXT NOT NULL,created_at TEXT NOT NULL,name TEXT,email TEXT,company TEXT,phone TEXT,country TEXT,message TEXT,landing_page TEXT,referrer TEXT,utm_source TEXT,utm_medium TEXT,utm_campaign TEXT,utm_term TEXT,utm_content TEXT,channel TEXT NOT NULL,keyword TEXT,product_line TEXT,owner TEXT,stage TEXT NOT NULL,qualified INTEGER NOT NULL DEFAULT 0,estimated_amount REAL,currency TEXT NOT NULL DEFAULT 'USD',first_response_at TEXT,reacho_prospect_id INTEGER,raw_json TEXT,imported_at TEXT NOT NULL,updated_at TEXT NOT NULL,UNIQUE(site_id,external_id),FOREIGN KEY(site_id) REFERENCES sites(id));
  CREATE INDEX IF NOT EXISTS idx_leads_site_created ON leads(site_id,created_at);
  CREATE INDEX IF NOT EXISTS idx_leads_email ON leads(email);
+ CREATE TABLE IF NOT EXISTS lead_aliases (site_id TEXT NOT NULL,external_id TEXT NOT NULL,lead_id TEXT NOT NULL,source_system TEXT NOT NULL,created_at TEXT NOT NULL,PRIMARY KEY(site_id,external_id),FOREIGN KEY(lead_id) REFERENCES leads(id));
+ CREATE INDEX IF NOT EXISTS idx_lead_aliases_lead ON lead_aliases(lead_id);
  CREATE TABLE IF NOT EXISTS lead_stage_events (id TEXT PRIMARY KEY,lead_id TEXT NOT NULL,from_stage TEXT,to_stage TEXT NOT NULL,occurred_at TEXT NOT NULL,source TEXT NOT NULL,note TEXT,FOREIGN KEY(lead_id) REFERENCES leads(id));
  CREATE INDEX IF NOT EXISTS idx_stage_events_lead ON lead_stage_events(lead_id,occurred_at);
  CREATE TABLE IF NOT EXISTS orders (id TEXT PRIMARY KEY,site_id TEXT NOT NULL,lead_id TEXT,external_id TEXT NOT NULL,order_no TEXT,customer_name TEXT,customer_email TEXT,amount REAL NOT NULL DEFAULT 0,currency TEXT NOT NULL DEFAULT 'USD',status TEXT NOT NULL,ordered_at TEXT NOT NULL,source_system TEXT NOT NULL,raw_json TEXT,imported_at TEXT NOT NULL,updated_at TEXT NOT NULL,UNIQUE(site_id,external_id),FOREIGN KEY(site_id) REFERENCES sites(id));
@@ -100,7 +104,33 @@ function ensureSchema(name: string) { if(migrated.has(name)) return; const conn=
  // 只有 first_response_at 的话，要么误报超时未响应，要么被迫编一个时间。
  addColumn(conn, "leads", "responded", "INTEGER NOT NULL DEFAULT 0");
  sealExistingAiKeys(conn);
+ recomputeLeadChannels(conn);
  migrated.add(name); }
+
+/**
+ * 按当前归因规则重算存量询盘的渠道。每个库跑一次（跟着 ensureSchema）。
+ *
+ * channel 是写入时算好存下来的，所以规则改了之后，老数据会一直挂着按旧规则算出的
+ * 值 —— 而询盘总共就几十条，等它们被重新同步一遍是等不到的（Reacho 那批不会变，
+ * D1 连接器还关着）。2026-08-05 加落地页归因时就有一条 ChatGPT 来的询盘卡在
+ * 「直接流量」上。
+ *
+ * 只更新算出来跟存量不一样的行，所以重复执行是空操作。全表扫描在这里可以接受：
+ * 单站点询盘量是几十到几百的量级；真到了十万级要改成按 updated_at 增量。
+ */
+function recomputeLeadChannels(conn: DatabaseSync) {
+  const rows = conn
+    .prepare("SELECT id,channel,utm_source,utm_medium,referrer,landing_page FROM leads")
+    .all() as Array<{ id: string; channel: string; utm_source: string | null; utm_medium: string | null; referrer: string | null; landing_page: string | null }>;
+  if (!rows.length) return;
+  const update = conn.prepare("UPDATE leads SET channel=? WHERE id=?");
+  for (const row of rows) {
+    const channel = attributeChannel({
+      utmSource: row.utm_source, utmMedium: row.utm_medium, referrer: row.referrer, landingPage: row.landing_page,
+    });
+    if (channel !== row.channel) update.run(channel, row.id);
+  }
+}
 
 /**
  * 把迁移前明文写下的模型 API key 就地密封。每个库跑一次(跟着 ensureSchema)。
