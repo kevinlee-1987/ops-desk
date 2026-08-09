@@ -5,6 +5,7 @@ import db, { initializeDatabase } from "@/lib/db";
 import { normalizeRangeDays, type DateRangeDays } from "@/lib/dashboard-data";
 import { comparisonWindows } from "@/lib/dates";
 import { AI_KEY_PURPOSE, openCredential, sealCredential } from "@/lib/secrets";
+import { AUTOMATED_PROXY_NOTE, assessTrafficQuality, describeSuspectDay } from "@/lib/traffic-quality";
 import type { AiAnalysis, AiProvider } from "@/lib/types";
 
 type ProviderRow = { id: string; name: string; protocol: "responses" | "chat_completions" | "deepseek" | "gemini"; endpoint: string; api_key: string; model: string; enabled: number };
@@ -160,11 +161,27 @@ export async function createAiAnalysis(input: { providerId: string; siteId: stri
   for (const lead of leads) if (typeof lead.message === "string" && lead.message.length > 500) lead.message = lead.message.slice(0, 500) + "…";
   const orders = db.prepare("SELECT ordered_at,lead_id,amount,currency,status FROM orders WHERE site_id=? AND ordered_at>=? AND ordered_at<=? ORDER BY ordered_at").all(input.siteId, range.previousStart + "T00:00:00.000Z", range.end + "T23:59:59.999Z");
 
+  // 机器人日判定。基线要往窗口之前多取 28 天，否则窗口开头几天没有基线可算。
+  const quality = assessTrafficQuality(
+    (db.prepare("SELECT date,sessions,automated_sessions AS automated FROM ga_daily_metrics WHERE site_id=? AND date>=date(?,'-28 day') AND date<=? ORDER BY date").all(input.siteId, range.previousStart, range.end) as Array<{ date: string; sessions: number; automated: number }>)
+      .map((row) => ({ date: String(row.date), sessions: Number(row.sessions), automatedSessions: Number(row.automated) })),
+  );
+  const suspect = quality.filter((day) => day.suspect && day.date >= range.previousStart);
+  if (suspect.length) {
+    notes.push("suspectedBotDays lists dates whose traffic is automated, not human. Exclude them when reading trends, "
+      + "growth or channel mix; never present them as a real increase. " + AUTOMATED_PROXY_NOTE);
+    for (const day of suspect) notes.push(describeSuspectDay(day, "en"));
+  }
+
   const report = {
     site: { name: site.name, domain: site.domain, targetCountry: site.target_country, currency: site.currency },
     window: { current: { start: range.start, end: range.end }, previous: { start: range.previousStart, end: range.previousEnd } },
     generatedAt: new Date().toISOString(),
-    gaDaily: daily("ga_daily_metrics", "date,users,sessions,page_views,engagement_rate,conversions"),
+    gaDaily: daily("ga_daily_metrics", "date,users,sessions,page_views,engagement_rate,conversions,automated_sessions"),
+    // 疑似机器人日单独列出来，但**不**从 gaDaily 里删掉：删了的话逐日数字与
+    // 国家/来源/页面几张维度表就对不上，模型会以为是数据缺失而绕开这段窗口。
+    // 明确告诉它「这几天不是人」，比悄悄改数字更可靠，也让人能自己复核。
+    suspectedBotDays: suspect,
     gscDaily: daily("gsc_daily_metrics", "date,clicks,impressions,ctr,average_position"),
     gaChannelDaily: dimension("gaChannelDaily", "ga_channel_metrics", "date,channel,users,sessions,conversions", "users", 1000),
     gaSourceDaily: dimension("gaSourceDaily", "ga_source_metrics", "date,source,medium,users,sessions,conversions", "users", 1000),

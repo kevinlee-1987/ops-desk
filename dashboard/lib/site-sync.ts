@@ -5,6 +5,7 @@ import { google } from "googleapis";
 import db, { initializeDatabase } from "@/lib/db";
 import { authMode } from "@/lib/auth";
 import { grantAccessHint, isPermissionError } from "@/lib/google-access";
+import { normalizePagePath } from "@/lib/page-path";
 
 import { syncD1Leads } from '@/lib/d1-leads';
 import { syncReacho } from '@/lib/reacho';
@@ -84,7 +85,7 @@ async function runSiteSync(siteId: string): Promise<SiteSyncResult> {
   const gaRun = begin(site.id, "ga4");
   try {
     const ga = google.analyticsdata({ version: "v1beta", auth });
-    const [daily, page, channel, events, country, source, device, outbound] = await Promise.all([
+    const [daily, page, channel, events, country, source, device, outbound, platform] = await Promise.all([
       ga.properties.runReport({ property: "properties/" + site.ga4_property_id, requestBody: { ...dates, dimensions: [{ name: "date" }], metrics: [{ name: "activeUsers" }, { name: "sessions" }, { name: "screenPageViews" }, { name: "engagementRate" }, { name: "conversions" }] } }),
       ga.properties.runReport({ property: "properties/" + site.ga4_property_id, requestBody: { ...dates, dimensions: [{ name: "date" }, { name: "pagePathPlusQueryString" }], metrics: [{ name: "activeUsers" }, { name: "sessions" }, { name: "screenPageViews" }, { name: "conversions" }], limit: "100000" } }),
       ga.properties.runReport({ property: "properties/" + site.ga4_property_id, requestBody: { ...dates, dimensions: [{ name: "date" }, { name: "sessionDefaultChannelGroup" }], metrics: [{ name: "activeUsers" }, { name: "sessions" }, { name: "conversions" }], limit: "100000" } }),
@@ -96,6 +97,9 @@ async function runSiteSync(siteId: string): Promise<SiteSyncResult> {
       // 点击是唯一能留在 GA4 里的信号 —— 它只能回答「哪个渠道在推动客户想联系你」，
       // 不能对应到具体某一条询盘。
       ga.properties.runReport({ property: "properties/" + site.ga4_property_id, requestBody: { ...dates, dimensions: [{ name: "date" }, { name: "linkDomain" }, { name: "sessionDefaultChannelGroup" }], metrics: [{ name: "eventCount" }, { name: "activeUsers" }], dimensionFilter: { filter: { fieldName: "eventName", stringFilter: { value: "click" } } }, limit: "100000" } }),
+      // 操作系统 × 设备，只为算出每天的「疑似自动化会话数」——不单独落表，
+      // 聚合成一个数写进 ga_daily_metrics。为什么是这两个维度见 lib/traffic-quality。
+      ga.properties.runReport({ property: "properties/" + site.ga4_property_id, requestBody: { ...dates, dimensions: [{ name: "date" }, { name: "operatingSystem" }, { name: "deviceCategory" }], metrics: [{ name: "sessions" }], limit: "100000" } }),
     ]);
     const dailyRows = daily.data.rows ?? [];
     const pageRows = page.data.rows ?? [];
@@ -105,6 +109,16 @@ async function runSiteSync(siteId: string): Promise<SiteSyncResult> {
     const sourceRows = source.data.rows ?? [];
     const deviceRows = device.data.rows ?? [];
     const outboundRows = outbound.data.rows ?? [];
+
+    // desktop + Linux 的会话按日汇总 —— 无头 Chrome 的默认自报身份。
+    // 这两个站的买家在美欧，正常日子这个数是 0 到 2；2026-08-07 是 133/143。
+    const automatedByDate = new Map<string, number>();
+    for (const row of platform.data.rows ?? []) {
+      if ((row.dimensionValues?.[1]?.value ?? "") !== "Linux") continue;
+      if ((row.dimensionValues?.[2]?.value ?? "") !== "desktop") continue;
+      const date = day(row.dimensionValues?.[0]?.value ?? "");
+      automatedByDate.set(date, (automatedByDate.get(date) ?? 0) + Number(row.metricValues?.[0]?.value ?? 0));
+    }
 
     // GA4 会把新会话临时归为 Unassigned，数日后完成归因——这些行从之后的 API 响应里
     // **整行消失**。只 upsert 从不删除的话，消失的行永久滞留，渠道等维度的求和会比
@@ -122,20 +136,37 @@ async function runSiteSync(siteId: string): Promise<SiteSyncResult> {
       if (date && (!windowStart || date < windowStart)) windowStart = date;
     }
 
+    let mergedPageCount = 0;
     // 删与插必须在同一个事务里：只删不插的中间态一旦落盘，同步失败就等于清空了 90 天维度数据。
     db.exec("BEGIN IMMEDIATE");
     try {
       if (windowStart) for (const table of gaDimensionTables) db.prepare("DELETE FROM " + table + " WHERE site_id=? AND date>=?").run(site.id, windowStart);
-      const saveDaily = db.prepare("INSERT INTO ga_daily_metrics (site_id,date,users,sessions,page_views,engagement_rate,conversions) VALUES (?,?,?,?,?,?,?) ON CONFLICT(site_id,date) DO UPDATE SET users=excluded.users,sessions=excluded.sessions,page_views=excluded.page_views,engagement_rate=excluded.engagement_rate,conversions=excluded.conversions");
+      const saveDaily = db.prepare("INSERT INTO ga_daily_metrics (site_id,date,users,sessions,page_views,engagement_rate,conversions,automated_sessions) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(site_id,date) DO UPDATE SET users=excluded.users,sessions=excluded.sessions,page_views=excluded.page_views,engagement_rate=excluded.engagement_rate,conversions=excluded.conversions,automated_sessions=excluded.automated_sessions");
       for (const row of dailyRows) {
         const values = row.metricValues ?? [];
-        saveDaily.run(site.id, day(row.dimensionValues?.[0]?.value ?? ""), Number(values[0]?.value ?? 0), Number(values[1]?.value ?? 0), Number(values[2]?.value ?? 0), Number(values[3]?.value ?? 0), Number(values[4]?.value ?? 0));
+        const date = day(row.dimensionValues?.[0]?.value ?? "");
+        saveDaily.run(site.id, date, Number(values[0]?.value ?? 0), Number(values[1]?.value ?? 0), Number(values[2]?.value ?? 0), Number(values[3]?.value ?? 0), Number(values[4]?.value ?? 0), automatedByDate.get(date) ?? 0);
       }
-      const savePage = db.prepare("INSERT INTO ga_page_metrics (site_id,date,page_path,users,sessions,page_views,conversions) VALUES (?,?,?,?,?,?,?) ON CONFLICT(site_id,date,page_path) DO UPDATE SET users=excluded.users,sessions=excluded.sessions,page_views=excluded.page_views,conversions=excluded.conversions");
+      // 归一化会让多个 GA 行落到同一个 (date, page_path) 上，所以先在内存里合并再写。
+      // 直接逐行 upsert 的话，后一行会覆盖前一行 —— 十个测试变体只剩最后一个的数字。
+      // users 相加是近似（同一个人访问了两个变体会被算两次），但看板本来就在
+      // SUM(users) GROUP BY page_path，这一步没有引入新的误差。
+      const mergedPages = new Map<string, { date: string; path: string; users: number; sessions: number; pageViews: number; conversions: number }>();
       for (const row of pageRows) {
         const values = row.metricValues ?? [];
-        savePage.run(site.id, day(row.dimensionValues?.[0]?.value ?? ""), row.dimensionValues?.[1]?.value ?? "/", Number(values[0]?.value ?? 0), Number(values[1]?.value ?? 0), Number(values[2]?.value ?? 0), Number(values[3]?.value ?? 0));
+        const date = day(row.dimensionValues?.[0]?.value ?? "");
+        const path = normalizePagePath(row.dimensionValues?.[1]?.value ?? "/");
+        const key = date + " " + path;
+        const current = mergedPages.get(key) ?? { date, path, users: 0, sessions: 0, pageViews: 0, conversions: 0 };
+        current.users += Number(values[0]?.value ?? 0);
+        current.sessions += Number(values[1]?.value ?? 0);
+        current.pageViews += Number(values[2]?.value ?? 0);
+        current.conversions += Number(values[3]?.value ?? 0);
+        mergedPages.set(key, current);
       }
+      const savePage = db.prepare("INSERT INTO ga_page_metrics (site_id,date,page_path,users,sessions,page_views,conversions) VALUES (?,?,?,?,?,?,?) ON CONFLICT(site_id,date,page_path) DO UPDATE SET users=excluded.users,sessions=excluded.sessions,page_views=excluded.page_views,conversions=excluded.conversions");
+      for (const row of mergedPages.values()) savePage.run(site.id, row.date, row.path, row.users, row.sessions, row.pageViews, row.conversions);
+      mergedPageCount = mergedPages.size;
       const saveChannel = db.prepare("INSERT INTO ga_channel_metrics (site_id,date,channel,users,sessions,conversions) VALUES (?,?,?,?,?,?) ON CONFLICT(site_id,date,channel) DO UPDATE SET users=excluded.users,sessions=excluded.sessions,conversions=excluded.conversions");
       for (const row of channelRows) {
         const values = row.metricValues ?? [];
@@ -174,7 +205,7 @@ async function runSiteSync(siteId: string): Promise<SiteSyncResult> {
       throw error;
     }
     finish(gaRun, "success", dailyRows.length + pageRows.length + channelRows.length + eventRows.length + countryRows.length + sourceRows.length + deviceRows.length + outboundRows.length, null);
-    messages.push("GA4: " + dailyRows.length + " daily, " + pageRows.length + " landing-page, " + channelRows.length + " channel, " + eventRows.length + " event, " + countryRows.length + " country, " + sourceRows.length + " source, " + deviceRows.length + " device, " + outboundRows.length + " outbound-click rows");
+    messages.push("GA4: " + dailyRows.length + " daily, " + pageRows.length + " landing-page (merged into " + mergedPageCount + "), " + channelRows.length + " channel, " + eventRows.length + " event, " + countryRows.length + " country, " + sourceRows.length + " source, " + deviceRows.length + " device, " + outboundRows.length + " outbound-click rows");
   } catch (error) {
     success = false;
     const message = errorText(error);

@@ -5,6 +5,7 @@ import { authMode } from "@/lib/auth";
 import { isValidTimeZone, windowStart } from "@/lib/dates";
 import { matchesTarget, parseTargets } from "@/lib/target-market";
 import { getContactLabel, isContactChannel } from "@/lib/channel-label";
+import { assessTrafficQuality, describeSuspectDay } from "@/lib/traffic-quality";
 import type { Alert, DailyTrend, DashboardSnapshot, EventBreakdown, QueryPagePair, RankMover, SeoBreakdown, Site, SiteCard, SiteSyncStatus, TrafficBreakdown } from "@/lib/types";
 
 export type DateRangeDays = 7 | 28 | 90;
@@ -177,10 +178,20 @@ export function getDashboardSnapshot(siteId?: string, requestedDays?: number): D
 
   const gaTrend = (db.prepare("SELECT date,users FROM ga_daily_metrics WHERE date>=? AND site_id IN (" + marks + ") ORDER BY date").all(rangeStart, ...ids) as Array<{ date: string; users: number }>).map((row) => ({ date: String(row.date), users: Number(row.users) }));
   const gscTrend = (db.prepare("SELECT date,clicks FROM gsc_daily_metrics WHERE date>=? AND site_id IN (" + marks + ") ORDER BY date").all(rangeStart, ...ids) as Array<{ date: string; clicks: number }>).map((row) => ({ date: String(row.date), clicks: Number(row.clicks) }));
+
+  // 机器人日判定要用比当前窗口更长的历史 —— 基线是「这一天之前 28 天」的中位数，
+  // 只查窗口内的日子会让窗口头几天没有基线可算，7 天视图下就等于全都判不出来。
+  const qualityStart = windowStart(rangeDays + 28, zone);
+  const quality = assessTrafficQuality(
+    (db.prepare("SELECT date,SUM(sessions) AS sessions,SUM(automated_sessions) AS automated FROM ga_daily_metrics WHERE date>=? AND site_id IN (" + marks + ") GROUP BY date ORDER BY date").all(qualityStart, ...ids) as Array<{ date: string; sessions: number; automated: number }>)
+      .map((row) => ({ date: String(row.date), sessions: Number(row.sessions), automatedSessions: Number(row.automated) })),
+  );
+  const suspectDays = new Map(quality.filter((day) => day.suspect).map((day) => [day.date, day]));
+
   const trendMap = new Map<string, DailyTrend>();
-  for (const row of gaTrend) trendMap.set(row.date, { date: row.date, users: row.users, clicks: 0 });
+  for (const row of gaTrend) trendMap.set(row.date, { date: row.date, users: row.users, clicks: 0, suspect: suspectDays.has(row.date) });
   for (const row of gscTrend) {
-    const current = trendMap.get(row.date) ?? { date: row.date, users: 0, clicks: 0 };
+    const current = trendMap.get(row.date) ?? { date: row.date, users: 0, clicks: 0, suspect: suspectDays.has(row.date) };
     current.clicks = row.clicks;
     trendMap.set(row.date, current);
   }
@@ -300,8 +311,18 @@ export function getDashboardSnapshot(siteId?: string, requestedDays?: number): D
   const sourceName = (source: string) => source === "ga4" ? "GA4" : source === "gsc" ? "Search Console" : "索引检查";
   for (const row of failed) add("sync-" + row.site + "-" + row.source, "error", sourceName(row.source) + " 最近一次同步失败：" + (row.error ?? "未知错误").slice(0, 120), row.site);
 
-  // 流量周环比大幅下滑
-  if (prevUsers7 >= 10 && users7 < prevUsers7 * 0.7) add("traffic-drop", "warning", "近 7 天用户 " + users7 + "，较上一周期 " + prevUsers7 + " 下滑 " + Math.round((1 - users7 / prevUsers7) * 100) + "%。");
+  // 疑似机器人流量。放在流量下滑之前报 —— 它会同时解释「涨」和一周后的「跌」。
+  const recentSuspect = quality.filter((day) => day.suspect && day.date >= rangeStart);
+  for (const day of recentSuspect) add("bot-traffic-" + day.date, "warning", describeSuspectDay(day, "zh"));
+
+  // 流量周环比大幅下滑。
+  // 机器人日一周后会滑进对比期，把基数抬高，于是「回落到正常」会被报成「下滑 80%」。
+  // 不因此关掉告警（真下滑也可能同时发生），但要把原因摆在同一句话里。
+  const suspectInPrev7 = quality.some((day) => day.suspect && day.date >= start14 && day.date < start7);
+  if (prevUsers7 >= 10 && users7 < prevUsers7 * 0.7) {
+    add("traffic-drop", "warning", "近 7 天用户 " + users7 + "，较上一周期 " + prevUsers7 + " 下滑 " + Math.round((1 - users7 / prevUsers7) * 100) + "%。"
+      + (suspectInPrev7 ? "注意：上一周期含疑似机器人流量日，基数被抬高，这个跌幅多半不是真的。" : ""));
+  }
 
   // 自然搜索点击下滑 —— 与用户数下滑分开报，因为处理动作完全不同
   if (prevClicks7 >= 10 && clicks7 < prevClicks7 * 0.75) add("clicks-drop", "warning", "近 7 天自然搜索点击 " + clicks7 + "，较上一周期 " + prevClicks7 + " 下滑 " + Math.round((1 - clicks7 / prevClicks7) * 100) + "%。");

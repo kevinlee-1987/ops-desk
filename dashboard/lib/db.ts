@@ -5,6 +5,7 @@ import { mkdirSync } from "node:fs";
 import { authMode } from "@/lib/auth";
 // 纯函数模块，没有反向依赖 —— 归因规则改了之后要靠它重算存量行。
 import { attributeChannel } from "@/lib/attribution";
+import { normalizePagePath } from "@/lib/page-path";
 import { AI_KEY_PURPOSE, SEALED_PREFIX, seal, sealingAvailable } from "@/lib/secrets";
 import { currentTenantId } from "@/lib/tenant-context";
 const storageDir=process.env.OPS_DESK_DATA_DIR||path.join(process.cwd(),"data");
@@ -100,12 +101,48 @@ function ensureSchema(name: string) { if(migrated.has(name)) return; const conn=
  // 大洲跟着国家一起存，让目标市场能按「欧洲」这种区域设置。
  // GA4 Data API 只有 continent，没有 subContinent —— 次区域靠国家清单展开。
  addColumn(conn, "ga_country_metrics", "continent", "TEXT");
+ // 当天疑似自动化的会话数（desktop + Linux 的会话，无头爬虫的代理指标）。
+ // 存下来而不是只在同步时判断，是因为判定规则要跟历史一起演进：规则改了之后
+ // 重新算一遍存量日期，不用为此重拉 90 天 GA。判定本身见 lib/traffic-quality。
+ addColumn(conn, "ga_daily_metrics", "automated_sessions", "INTEGER NOT NULL DEFAULT 0");
  // 「回过了」和「什么时候回的」是两件事：从 CRM 同步来的线索能确定前者、拿不到后者。
  // 只有 first_response_at 的话，要么误报超时未响应，要么被迫编一个时间。
  addColumn(conn, "leads", "responded", "INTEGER NOT NULL DEFAULT 0");
  sealExistingAiKeys(conn);
  recomputeLeadChannels(conn);
+ normalizeExistingPagePaths(conn);
  migrated.add(name); }
+
+/**
+ * 按当前规则重写存量落地页路径。每个库跑一次（跟着 ensureSchema）。
+ *
+ * 同步只重拉最近 90 天，比这更早的行不会再被覆盖 —— 不补一次的话，90 天视图里
+ * 一半路径已归一化、另一半还带着 `?batch3-local=5`，同一个页面被劈成两行，
+ * 而且永远不会自愈。
+ *
+ * 合并用加法而不是覆盖：十几个变体归一化之后落到同一个 (site_id,date,page_path)
+ * 上，覆盖的话只剩最后一个变体的数字。
+ */
+function normalizeExistingPagePaths(conn: DatabaseSync) {
+  const rows = conn
+    .prepare("SELECT site_id,date,page_path,users,sessions,page_views,conversions FROM ga_page_metrics WHERE page_path LIKE '%?%'")
+    .all() as Array<{ site_id: string; date: string; page_path: string; users: number; sessions: number; page_views: number; conversions: number }>;
+  const stale = rows.filter((row) => normalizePagePath(row.page_path) !== row.page_path);
+  if (!stale.length) return;
+  const remove = conn.prepare("DELETE FROM ga_page_metrics WHERE site_id=? AND date=? AND page_path=?");
+  const merge = conn.prepare("INSERT INTO ga_page_metrics (site_id,date,page_path,users,sessions,page_views,conversions) VALUES (?,?,?,?,?,?,?) ON CONFLICT(site_id,date,page_path) DO UPDATE SET users=users+excluded.users,sessions=sessions+excluded.sessions,page_views=page_views+excluded.page_views,conversions=conversions+excluded.conversions");
+  conn.exec("BEGIN IMMEDIATE");
+  try {
+    // 先全部删掉再合并写入：删和写交错的话，某个变体归一化后的目标路径可能正好是
+    // 另一个还没处理的变体，那一行会被后面的 DELETE 连着刚合并进去的数字一起删掉。
+    for (const row of stale) remove.run(row.site_id, row.date, row.page_path);
+    for (const row of stale) merge.run(row.site_id, row.date, normalizePagePath(row.page_path), row.users, row.sessions, row.page_views, row.conversions);
+    conn.exec("COMMIT");
+  } catch (error) {
+    conn.exec("ROLLBACK");
+    throw error;
+  }
+}
 
 /**
  * 按当前归因规则重算存量询盘的渠道。每个库跑一次（跟着 ensureSchema）。

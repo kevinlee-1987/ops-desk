@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Legend, Pie, PieChart, Tooltip, XAxis, YAxis } from "recharts";
+import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Legend, Pie, PieChart, ReferenceDot, Tooltip, XAxis, YAxis } from "recharts";
 import type { DailyTrend, SeoBreakdown, TrafficBreakdown } from "@/lib/types";
 import { getChannelLabel } from "@/lib/channel-label";
 
@@ -28,13 +28,20 @@ function MeasuredChart({ height, language, children }: { height: number; languag
 export function TrafficCharts({ trend, sources, language, days }: { trend: DailyTrend[]; sources: TrafficBreakdown[]; language: "zh" | "en"; days: 7 | 28 | 90 }) {
   const chart = trend.map((row) => ({ ...row, date: shortDate(row.date) }));
   const source = sources.map((row, index) => ({ name: getChannelLabel(row.label, language), value: row.sessions, color: colors[index % colors.length] }));
+  // 疑似机器人日在线上打一个空心红点。数据本身照常画 —— 标注它，而不是替读者把它抹掉。
+  const suspect = chart.filter((row) => row.suspect);
 
   return <div className="grid gap-5 xl:grid-cols-[1.65fr_1fr]">
     <article className="rounded-2xl border border-[#dfe3da] bg-[#fffefa] p-5">
-      <div className="mb-4"><h4 className="font-bold">{language === "zh" ? "28 天流量趋势" : days + "-day traffic trend"}</h4><p className="mt-1 text-sm text-[#64716e]">{language === "zh" ? "用户与自然搜索点击按日变化" : "Daily users and organic clicks"}</p></div>
+      <div className="mb-4"><h4 className="font-bold">{language === "zh" ? "28 天流量趋势" : days + "-day traffic trend"}</h4><p className="mt-1 text-sm text-[#64716e]">{language === "zh" ? "用户与自然搜索点击按日变化" : "Daily users and organic clicks"}</p>
+        {suspect.length > 0 && <p className="mt-1 text-sm font-semibold text-[#c0442e]">{language === "zh"
+          ? "红圈标出的 " + suspect.length + " 天是疑似机器人流量（" + suspect.map((row) => row.date).join("、") + "），不要按真实流量读。"
+          : suspect.length + " circled day(s) look like bot traffic (" + suspect.map((row) => row.date).join(", ") + ") — not real visitors."}</p>}
+      </div>
       <MeasuredChart height={288} language={language}>{(width) => <AreaChart width={width} height={288} data={chart} margin={{ top: 12, right: 8, left: -18, bottom: 0 }}>
         <defs><linearGradient id="users-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#0f4c45" stopOpacity={0.35}/><stop offset="100%" stopColor="#0f4c45" stopOpacity={0}/></linearGradient></defs>
         <CartesianGrid vertical={false} stroke="#e7e9e2"/><XAxis dataKey="date" tickLine={false} axisLine={false} minTickGap={30} tick={{ fontSize: 11, fill: "#71807b" }}/><YAxis tickLine={false} axisLine={false} tick={{ fontSize: 11, fill: "#71807b" }}/><Tooltip contentStyle={{ border: "1px solid #dfe3da", borderRadius: 12, boxShadow: "0 12px 30px rgba(15,76,69,.10)" }}/><Legend iconType="circle" wrapperStyle={{ fontSize: 12 }}/><Area type="monotone" dataKey="users" name={language === "zh" ? "用户" : "Users"} stroke="#0f4c45" strokeWidth={2.5} fill="url(#users-fill)"/><Area type="monotone" dataKey="clicks" name={language === "zh" ? "自然点击" : "Organic clicks"} stroke="#bd7d2f" strokeWidth={2} fill="transparent"/>
+        {suspect.map((row) => <ReferenceDot key={row.date} x={row.date} y={row.users} r={6} fill="none" stroke="#c0442e" strokeWidth={2} ifOverflow="extendDomain"/>)}
       </AreaChart>}</MeasuredChart>
     </article>
     <article className="rounded-2xl border border-[#dfe3da] bg-[#fffefa] p-5">
