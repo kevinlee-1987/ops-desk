@@ -2,6 +2,7 @@ import "server-only";
 import db, { initializeDatabase } from "@/lib/db";
 import { UNKNOWN } from "@/lib/leads";
 import { windowStart } from "@/lib/dates";
+import { getContactLabel, isContactChannel } from "@/lib/channel-label";
 import type { FunnelBreakdown, FunnelSnapshot, FunnelStage, ImportRun } from "@/lib/types";
 
 
@@ -88,12 +89,44 @@ export function getFunnelSnapshot(siteId: string | undefined, days: number): Fun
       errors: row.errorReport ? (JSON.parse(String(row.errorReport)) as Array<{ row: number; message: string }>).slice(0, 5) : [],
     }));
 
+  /**
+   * 联系意图：买家点了 WhatsApp / Messenger 这类外链准备联系你。
+   *
+   * 它和上面的漏斗**不是同一批人**，所以单列而不是并进 stages —— 一个人可能点两次，
+   * 也可能点完不联系，两边加起来没有意义。
+   *
+   * 放进漏斗页而不是只留在流量页，是因为在 elandbag 上它目前是**唯一**端到端可归因
+   * 的转化信号：2026-08-12 实测 18 条询盘里 15 条来自 CRM（Reacho 的 prospect 接口
+   * 一个归因字段都没有），网站表单自 8/5 上线只收到过自己人的测试。渠道 ROI 的问题
+   * 只能靠这里回答，把它埋在流量页下面等于让人用「未知来源 83%」去做决策。
+   *
+   * 只统计 isContactChannel 的域名：点进 Facebook 主页是浏览，点 wa.me 是要开口谈。
+   */
+  const contactIntent = (() => {
+    const rows = db.prepare("SELECT channel,link_domain AS domain,SUM(events) AS events,SUM(users) AS users FROM ga_outbound_clicks WHERE site_id IN (" + marks + ") AND date>=? GROUP BY channel,link_domain").all(...ids, startDate(days)) as Array<{ channel: string; domain: string; events: number; users: number }>;
+    const byChannel = new Map<string, { channel: string; events: number; users: number; contacts: Set<string> }>();
+    for (const row of rows) {
+      if (!isContactChannel(String(row.domain))) continue;
+      const key = String(row.channel);
+      const current = byChannel.get(key) ?? { channel: key, events: 0, users: 0, contacts: new Set<string>() };
+      current.events += Number(row.events);
+      current.users += Number(row.users);
+      current.contacts.add(getContactLabel(String(row.domain)));
+      byChannel.set(key, current);
+    }
+    const list = Array.from(byChannel.values()).map((row) => ({ channel: row.channel, events: row.events, users: row.users, contacts: Array.from(row.contacts).sort() }));
+    const total = list.reduce((sum, row) => sum + row.events, 0);
+    // share 按点击次数算，与 events 同口径；总数为 0 时给 0 而不是 NaN。
+    return list.map((row) => ({ ...row, share: total ? row.events / total : 0 })).sort((a, b) => b.events - a.events);
+  })();
+
   return {
     days,
     currency: target[0]?.currency ?? "USD",
     stages,
     previousInquiries,
     amountByCurrency,
+    contactIntent,
     channels: breakdown("channel"),
     keywords: breakdown("keyword"),
     landingPages: breakdown("landing_page"),

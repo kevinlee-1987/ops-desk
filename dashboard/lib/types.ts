@@ -29,7 +29,10 @@ export type FunnelStage = { key:string; label:string; count:number; rate:number;
 /** 任一维度的漏斗拆解。isUnknown 标记「未知」行——它必须单列，不并入已归因数据。 */
 export type FunnelBreakdown = { label:string; leads:number; qualified:number; quoted:number; ordered:number; isUnknown:boolean; };
 export type ImportRun = { id:string; kind:string; status:string; label:string|null; startedAt:string; finishedAt:string|null; totalRows:number; createdRows:number; updatedRows:number; failedRows:number; errors:Array<{row:number; message:string}>; };
-export type FunnelSnapshot = { days:number; currency:string; stages:FunnelStage[]; previousInquiries:number; amountByCurrency:Array<{currency:string; amount:number; orders:number}>; channels:FunnelBreakdown[]; keywords:FunnelBreakdown[]; landingPages:FunnelBreakdown[]; countries:FunnelBreakdown[]; productLines:FunnelBreakdown[]; owners:FunnelBreakdown[]; medianResponseHours:number|null; awaitingResponse:number; unknownChannelLeads:number; unlinkedOrders:number; imports:ImportRun[]; hasData:boolean; };
+/** 联系意图：买家点击 WhatsApp 这类外链准备开口谈。与漏斗各层不是同一批人，绝不相加。
+ *  share 按点击次数在联系类点击总数中的占比。 */
+export type ContactIntent = { channel:string; events:number; users:number; contacts:string[]; share:number; };
+export type FunnelSnapshot = { days:number; currency:string; stages:FunnelStage[]; previousInquiries:number; contactIntent:ContactIntent[]; amountByCurrency:Array<{currency:string; amount:number; orders:number}>; channels:FunnelBreakdown[]; keywords:FunnelBreakdown[]; landingPages:FunnelBreakdown[]; countries:FunnelBreakdown[]; productLines:FunnelBreakdown[]; owners:FunnelBreakdown[]; medianResponseHours:number|null; awaitingResponse:number; unknownChannelLeads:number; unlinkedOrders:number; imports:ImportRun[]; hasData:boolean; };
 /** 关键词布局矩阵的一行。sources 记录这个词是从哪来的（GSC / Planner / 询盘 / 手工）。 */
 export type KeywordRow = {
   keyword:string; sources:string[]; intent:string|null; targetCountry:string|null; targetPage:string|null;

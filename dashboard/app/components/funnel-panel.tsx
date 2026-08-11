@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { FunnelBreakdown, FunnelSnapshot } from "@/lib/types";
+import type { ContactIntent, FunnelBreakdown, FunnelSnapshot } from "@/lib/types";
+import { getChannelLabel } from "@/lib/channel-label";
 
 type Language = "zh" | "en";
 type Days = 7 | 28 | 90;
@@ -34,6 +35,57 @@ function BreakdownTable({ title, note, rows, language }: { title: string; note: 
         </tr>)}</tbody>
       </table>
     </div> : <p className="p-5 text-sm text-[#64716e]">{label(language, "该维度暂无数据。", "No data for this dimension yet.")}</p>}
+  </article>;
+}
+
+/**
+ * 联系意图。放在漏斗和维度表之间，而不是流量页的下半截。
+ *
+ * 理由是归因现状：询盘大头来自 CRM，而 CRM 没有任何归因字段，所以「按渠道」那张表
+ * 在 elandbag 上有 83% 落在「未知」。真要回答「哪个渠道值得投」，眼下只有这些出站
+ * 联系点击能回答。它必须和漏斗一样显眼，否则人会拿着一张 83% 未知的表做决策。
+ *
+ * 未归因比例高时才显示那句提示 —— 归因健康的站点不需要被这段话打扰。
+ */
+function ContactIntentCard({ rows, unknownLeads, totalLeads, language, days }: { rows: ContactIntent[]; unknownLeads: number; totalLeads: number; language: Language; days: Days }) {
+  const totalEvents = rows.reduce((sum, row) => sum + row.events, 0);
+  const unknownShare = totalLeads > 0 ? unknownLeads / totalLeads : 0;
+  return <article className="overflow-hidden rounded-2xl border border-[#cfe0d6] bg-[#f7fbf6]">
+    <div className="border-b border-[#dfe9e0] px-4 py-5 md:px-6">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h4 className="font-bold">{label(language, "联系意图（出站点击）", "Contact intent (outbound clicks)")}</h4>
+        <span className="text-sm tabular-nums text-[#64716e]">{label(language, "近 " + days + " 天共 ", "last " + days + " days: ")}<b className="text-[#123f3a]">{totalEvents}</b>{label(language, " 次点击", " clicks")}</span>
+      </div>
+      <p className="mt-1 text-sm text-[#64716e]">{label(language,
+        "买家点开 WhatsApp 这类外链准备开口谈。这与上面的漏斗不是同一批人，两边不可相加。",
+        "Buyers opening WhatsApp and similar links to start a conversation. Not the same people as the funnel above — never add the two.")}</p>
+      {unknownShare >= 0.5 && <p className="mt-2 rounded-lg bg-[#fdf4e3] px-3 py-2 text-sm text-[#7c5615]">{label(language,
+        "当前 " + Math.round(unknownShare * 100) + "% 的询盘来源未知（多为 CRM 同步，接口不带归因字段）。在那部分补齐之前，渠道 ROI 请以这张表为准，不要用上面的「按渠道」。",
+        Math.round(unknownShare * 100) + "% of leads have an unknown source (mostly CRM-synced records that carry no attribution). Until that is fixed, judge channel ROI from this table, not from the channel breakdown above.")}</p>}
+    </div>
+    {rows.length ? <div className="overflow-x-auto px-4 pb-4 pt-3 md:px-5 md:pb-5">
+      <table className="w-full text-[13px] leading-6 md:text-[15px]">
+        <thead className="border-b border-[#d8ddd4] bg-[#eef4ec] text-[11px] font-bold uppercase tracking-[0.11em] text-[#66736e]"><tr>
+          <th className="px-2.5 py-4 md:px-4 text-left">{label(language, "渠道", "Channel")}</th>
+          <th className="px-2.5 py-4 md:px-4 text-left">{label(language, "联系方式", "Via")}</th>
+          <th style={{ textAlign: "right" }} className="w-20 px-2 py-4 text-right">{label(language, "点击", "Clicks")}</th>
+          <th style={{ textAlign: "right" }} className="w-20 px-2 py-4 text-right">{label(language, "人数", "People")}</th>
+          <th style={{ textAlign: "right" }} className="w-24 px-3 py-4 md:px-6 text-right">{label(language, "占比", "Share")}</th>
+        </tr></thead>
+        <tbody className="divide-y divide-[#e2ebe2]">{rows.map((row) => <tr key={row.channel} className="hover:bg-[#eef6ec]">
+          <td className="px-2.5 py-4 md:px-4 font-semibold text-[#17211f]">{getChannelLabel(row.channel, language)}</td>
+          <td className="px-2.5 py-4 md:px-4 text-[#41514d]">{row.contacts.join(" / ")}</td>
+          <td style={{ textAlign: "right" }} className="px-2 py-4 text-right font-black tabular-nums text-[#0f4c45]">{row.events}</td>
+          <td style={{ textAlign: "right" }} className="px-2 py-4 text-right tabular-nums text-[#41514d]">{row.users}</td>
+          <td style={{ textAlign: "right" }} className="px-3 py-4 md:px-6 text-right font-black tabular-nums text-[#17211f]">{pct(row.share)}</td>
+        </tr>)}</tbody>
+      </table>
+      <p className="mt-3 text-xs leading-5 text-[#64716e]">{label(language,
+        "只统计 WhatsApp / Messenger / Telegram / 企业微信这类「要开口谈」的落点；点进 Facebook 或 LinkedIn 主页算浏览，不计入。同一个人点多次会重复计入点击数，人数一列才是去重的。",
+        "Counts only conversation endpoints (WhatsApp, Messenger, Telegram, WeCom). Opening a Facebook or LinkedIn profile is browsing and is excluded. One person clicking twice counts twice under clicks; the people column is deduplicated.")}</p>
+    </div> : <p className="p-5 text-sm text-[#64716e]">{label(language,
+      "窗口内没有出站联系点击。若站点上没有 WhatsApp 这类外链，这里会一直是空的。",
+      "No outbound contact clicks in this window. This stays empty if the site has no WhatsApp-style links.")}</p>}
   </article>;
 }
 
@@ -149,6 +201,8 @@ export function FunnelPanel({ siteId, days, language }: { siteId?: string; days:
         </article>
       </div>
     </div>
+
+    <ContactIntentCard rows={funnel.contactIntent} unknownLeads={funnel.unknownChannelLeads} totalLeads={funnel.stages[0]?.count ?? 0} language={language} days={days} />
 
     <div className="grid gap-5 xl:grid-cols-2">
       <BreakdownTable title={label(language, "按渠道", "By channel")} note={label(language, "归因优先级：UTM → 引荐来源 → 未知", "UTM, then referrer, then unknown")} rows={funnel.channels} language={language} />
