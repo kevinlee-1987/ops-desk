@@ -135,7 +135,18 @@ export async function createAiAnalysis(input: { providerId: string; siteId: stri
 
   // 窗口边界按站点时区切，和周报同一套规则；对比期紧贴当前期、等长。
   const range = comparisonWindows(days, site.timezone);
-  const notes: string[] = ["Search Console data is normally delayed by several days.", "All rows are raw daily records, not aggregates. Dates are in the site's timezone (" + site.timezone + ")."];
+  const notes: string[] = [
+    "Search Console data is normally delayed by several days.",
+    "Dates are in the site's timezone (" + site.timezone + ").",
+    "Fields ending in 'Daily' are raw per-day rows. Fields ending in 'Totals' are summed over a whole "
+      + "period: each row carries a 'period' field of 'current' or 'previous', so the same page, query, "
+      + "country or device appears once per period and the two are directly comparable. "
+      + "In the Totals fields, ctr and average_position are re-derived from the summed clicks and "
+      + "impressions (position weighted by impressions), not averaged across days.",
+    "Per-day figures for individual pages and queries are deliberately not supplied — on a site this size "
+      + "they are almost all 0 or 1. Read day-level movement from gaDaily, gscDaily, gaChannelDaily and "
+      + "gaSourceDaily, and page- or query-level movement from the Totals fields.",
+  ];
 
   // 明细行的兜底上限：截断必须留痕，否则模型会把「看到的」当成「全部的」。
   const capped = <T>(label: string, rows: T[], cap: number) => {
@@ -145,14 +156,50 @@ export async function createAiAnalysis(input: { providerId: string; siteId: stri
   };
   const daily = (table: string, columns: string) =>
     db.prepare("SELECT " + columns + " FROM " + table + " WHERE site_id=? AND date>=? AND date<=? ORDER BY date").all(input.siteId, range.previousStart, range.end);
-  // 维度表按量排序再截断，砍掉的是长尾而不是随机行。
-  const dimension = (label: string, table: string, columns: string, order: string, cap: number) =>
-    capped(label, db.prepare("SELECT " + columns + " FROM " + table + " WHERE site_id=? AND date>=? AND date<=? ORDER BY " + order + " DESC").all(input.siteId, range.previousStart, range.end), cap);
+
+  /**
+   * 页面/词表/国家/设备/事件这几张维度表按「当前期 / 对比期」两段聚合，不再逐日发。
+   *
+   * 起因是 payload:90 天窗口含等长对比期、实际跨 180 天,逐日的页面、词表、国家、
+   * 事件明细加起来 355 KB,占请求总量的 71%,把一次非流式调用推过了 90 秒超时。
+   * 而 (日期 × 页面) 这一层给不出额外结论 —— 分析要回答的是「这一期比上一期怎么样」,
+   * 逐日明细却按天数线性膨胀,窗口一开大就必然超时。
+   *
+   * 逐日走势没有丢:gaDaily、gscDaily、gaChannelDaily、gaSourceDaily 仍是原样逐日行,
+   * 趋势、渠道结构、机器人日判定都还在那里读得到。这里压掉的只是「某个具体页面在
+   * 某一天的数字」这一层 —— 低量级 B2B 站上,单页单日通常就是 0 或 1。
+   *
+   * period 列是给模型用的对比锚点:同一个页面会出现两行(current / previous),
+   * 差值直接可读,不需要它自己按日期去分桶。
+   */
+  const periodCase = "CASE WHEN date>=? THEN 'current' ELSE 'previous' END AS period";
+  const dimensionArgs = [range.start, input.siteId, range.previousStart, range.end] as const;
+
+  const gaDimension = (label: string, table: string, dimensions: string, extra: string, order: string, cap: number) =>
+    capped(label, db.prepare(
+      "SELECT " + dimensions + "," + periodCase + ",SUM(users) AS users" + extra
+      + " FROM " + table + " WHERE site_id=? AND date>=? AND date<=?"
+      + " GROUP BY " + dimensions + ",period ORDER BY " + order + " DESC",
+    ).all(...dimensionArgs), cap);
+
+  /**
+   * ctr 与 average_position 不能相加,也不能直接取平均 —— 直接平均会让一个 1 次展现的
+   * 长尾词和一个 500 次展现的词等权,算出来的排名是错的。按展现量加权还原。
+   */
+  const gscDimension = (label: string, table: string, dimensions: string, cap: number) =>
+    capped(label, db.prepare(
+      "SELECT " + dimensions + "," + periodCase
+      + ",SUM(clicks) AS clicks,SUM(impressions) AS impressions"
+      + ",ROUND(CAST(SUM(clicks) AS REAL)/NULLIF(SUM(impressions),0),4) AS ctr"
+      + ",ROUND(SUM(average_position*impressions)/NULLIF(SUM(impressions),0),1) AS average_position"
+      + " FROM " + table + " WHERE site_id=? AND date>=? AND date<=?"
+      + " GROUP BY " + dimensions + ",period ORDER BY impressions DESC",
+    ).all(...dimensionArgs), cap);
 
   // query×page 是快照表：只取最新一期快照，窗口天数对齐分析窗口（28 天快照兜底）。
   const qpSnapshot = db.prepare("SELECT snapshot_date,window_days FROM gsc_query_page_metrics WHERE site_id=? AND window_days IN (?,28) ORDER BY snapshot_date DESC, window_days=? DESC LIMIT 1").get(input.siteId, days, days) as { snapshot_date: string; window_days: number } | undefined;
   const queryPages = qpSnapshot
-    ? capped("queryPages", db.prepare("SELECT query,page_url,clicks,impressions,ctr,average_position FROM gsc_query_page_metrics WHERE site_id=? AND snapshot_date=? AND window_days=? ORDER BY impressions DESC").all(input.siteId, qpSnapshot.snapshot_date, qpSnapshot.window_days), 1500)
+    ? capped("queryPages", db.prepare("SELECT query,page_url,clicks,impressions,ctr,average_position FROM gsc_query_page_metrics WHERE site_id=? AND snapshot_date=? AND window_days=? ORDER BY impressions DESC").all(input.siteId, qpSnapshot.snapshot_date, qpSnapshot.window_days), 300)
     : [];
   if (qpSnapshot) notes.push("queryPages is a single Search Console snapshot dated " + qpSnapshot.snapshot_date + " covering the trailing " + qpSnapshot.window_days + " days.");
 
@@ -183,14 +230,15 @@ export async function createAiAnalysis(input: { providerId: string; siteId: stri
     // 明确告诉它「这几天不是人」，比悄悄改数字更可靠，也让人能自己复核。
     suspectedBotDays: suspect,
     gscDaily: daily("gsc_daily_metrics", "date,clicks,impressions,ctr,average_position"),
-    gaChannelDaily: dimension("gaChannelDaily", "ga_channel_metrics", "date,channel,users,sessions,conversions", "users", 1000),
-    gaSourceDaily: dimension("gaSourceDaily", "ga_source_metrics", "date,source,medium,users,sessions,conversions", "users", 1000),
-    gaCountryDaily: dimension("gaCountryDaily", "ga_country_metrics", "date,country,users,sessions,conversions", "users", 1000),
-    gaDeviceDaily: dimension("gaDeviceDaily", "ga_device_metrics", "date,device,users,sessions,conversions", "users", 500),
-    gaEventDaily: dimension("gaEventDaily", "ga_event_metrics", "date,event_name,event_count,users", "event_count", 1000),
-    gaPageDaily: dimension("gaPageDaily", "ga_page_metrics", "date,page_path,users,sessions,page_views,conversions", "page_views", 1500),
-    gscQueryDaily: dimension("gscQueryDaily", "gsc_query_metrics", "date,query,clicks,impressions,ctr,average_position", "impressions", 1500),
-    gscPageDaily: dimension("gscPageDaily", "gsc_page_metrics", "date,page_url,clicks,impressions,ctr,average_position", "impressions", 1500),
+    // 渠道与来源保持逐日 —— 归因结构的变化要看得出发生在哪一天。
+    gaChannelDaily: capped("gaChannelDaily", db.prepare("SELECT date,channel,users,sessions,conversions FROM ga_channel_metrics WHERE site_id=? AND date>=? AND date<=? ORDER BY users DESC").all(input.siteId, range.previousStart, range.end), 1000),
+    gaSourceDaily: capped("gaSourceDaily", db.prepare("SELECT date,source,medium,users,sessions,conversions FROM ga_source_metrics WHERE site_id=? AND date>=? AND date<=? ORDER BY users DESC").all(input.siteId, range.previousStart, range.end), 1000),
+    gaCountryTotals: gaDimension("gaCountryTotals", "ga_country_metrics", "country", ",SUM(sessions) AS sessions,SUM(conversions) AS conversions", "users", 300),
+    gaDeviceTotals: gaDimension("gaDeviceTotals", "ga_device_metrics", "device", ",SUM(sessions) AS sessions,SUM(conversions) AS conversions", "users", 50),
+    gaEventTotals: gaDimension("gaEventTotals", "ga_event_metrics", "event_name", ",SUM(event_count) AS event_count", "event_count", 200),
+    gaPageTotals: gaDimension("gaPageTotals", "ga_page_metrics", "page_path", ",SUM(sessions) AS sessions,SUM(page_views) AS page_views,SUM(conversions) AS conversions", "page_views", 300),
+    gscQueryTotals: gscDimension("gscQueryTotals", "gsc_query_metrics", "query", 300),
+    gscPageTotals: gscDimension("gscPageTotals", "gsc_page_metrics", "page_url", 300),
     queryPages,
     leads,
     orders,
@@ -200,18 +248,58 @@ export async function createAiAnalysis(input: { providerId: string; siteId: stri
   const reportText = JSON.stringify(report);
   const isGemini = provider.protocol === "gemini";
   const endpoint = isGemini ? provider.endpoint + "/models/" + encodeURIComponent(provider.model) + ":generateContent" : provider.protocol === "responses" ? provider.endpoint : provider.endpoint.endsWith("/chat/completions") ? provider.endpoint : provider.endpoint + "/chat/completions";
+  /**
+   * DeepSeek 显式关掉思考链。
+   *
+   * 默认是 thinking.type="enabled" + reasoning_effort="high",实测下来这一档为一次分析
+   * 生成 15000-25000 个 reasoning token,整个请求要 90-150 秒 —— 而这跟送多少数据几乎
+   * 无关:拿 400 行的小 payload 测,照样跑满两分钟。关掉之后同一个请求 10 秒返回,
+   * reasoning token 归零,正文反而更长(3676 字 vs 3040 字)。
+   *
+   * 顺带一提 reasoning_effort="low" 是个陷阱:实测 229 秒、35000 个 reasoning token,
+   * 比默认的 high 还慢一倍。别拿它当折中方案。
+   *
+   * 这里不做成可配置项 —— 本面板要的是一份挂着数字的结构化简报,不是需要长链推理的
+   * 难题。思考链在这个任务上换不来质量,只换来一个必然超时的请求。
+   */
+  const noThinking = provider.protocol === "deepseek" ? { thinking: { type: "disabled" } } : {};
   const body = isGemini
     ? { systemInstruction: { parts: [{ text: instructions }] }, contents: [{ role: "user", parts: [{ text: reportText }] }] }
     : provider.protocol === "responses"
       ? { model: provider.model, instructions, input: reportText, store: false }
-      : { model: provider.model, messages: [{ role: "system", content: instructions }, { role: "user", content: reportText }] };
+      : { model: provider.model, messages: [{ role: "system", content: instructions }, { role: "user", content: reportText }], ...noThinking };
   const headers: Record<string, string> = isGemini ? { "Content-Type": "application/json", "x-goog-api-key": provider.api_key } : { "Content-Type": "application/json", Authorization: "Bearer " + provider.api_key };
-  const response = await fetch(endpoint, { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(90_000) });
-  if (!response.ok) {
-    const detail = (await response.text()).slice(0, 300).replace(/api[_ -]?key[^,} ]*/gi, "credential");
-    throw new Error("AI request failed (" + response.status + "): " + detail);
+  /**
+   * 110 秒而不是更长:线上 nginx 是 proxy_read_timeout 120s(见 deploy/PUBLIC-ENTRY.md),
+   * 超过它再等也只会换成一个更难懂的网关错误。留 10 秒余量把超时判定收在应用这一侧,
+   * 这样用户看到的是下面那句能照做的提示,而不是 502。
+   */
+  /**
+   * 超时的 catch 必须把**读正文**也包进来,不能只包 fetch。
+   *
+   * 这些接口是先回响应头、正文再慢慢传:实测 fetch() 0.2 秒就 resolve 了,而真正的
+   * 等待发生在 response.json()。只 catch fetch 的话,AbortSignal 到点时抛出的
+   * TimeoutError 从 json() 这一侧穿出去,一路原样透到界面 —— 用户看到的还是那句
+   * "The operation was aborted due to timeout",看上去就像改动完全没生效。
+   */
+  let payload: unknown;
+  try {
+    const response = await fetch(endpoint, { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(110_000) });
+    if (!response.ok) {
+      const detail = (await response.text()).slice(0, 300).replace(/api[_ -]?key[^,} ]*/gi, "credential");
+      throw new Error("AI request failed (" + response.status + "): " + detail);
+    }
+    payload = await response.json();
+  } catch (cause) {
+    // TimeoutError 的原文是浏览器底层文案,直接透到界面上等于没提示。
+    // 换成能照做的那一句,并带上窗口天数与模型名,好让人知道该改哪个。
+    if (cause instanceof Error && cause.name === "TimeoutError") {
+      throw new Error("AI analysis timed out after 110s (" + days + "-day window, model " + provider.model + "). "
+        + "Retry with a shorter range, or switch to a model that does not use a long reasoning chain.");
+    }
+    throw cause;
   }
-  const content = outputText(await response.json());
+  const content = outputText(payload);
   if (!content) throw new Error("The AI provider returned no readable text.");
   return { provider: provider.name, model: provider.model, content, generatedAt: new Date().toISOString() };
 }
