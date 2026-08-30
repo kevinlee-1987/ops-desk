@@ -77,7 +77,7 @@ export function getWeeklyReport(siteId: string, weeks = 1): WeeklyReport | null 
   if (channelItems.length) whatHappened.push({ title: "渠道变化", items: channelItems });
 
   // 3. 询盘归因去向 —— 哪些渠道/国家在真正带来询盘
-  const leadChannels = db.prepare("SELECT COALESCE(NULLIF(TRIM(channel),''),?) AS label,COUNT(*) AS leads,SUM(CASE WHEN qualified=1 THEN 1 ELSE 0 END) AS qualified FROM leads WHERE site_id=? AND created_at>=? AND created_at<=? GROUP BY label ORDER BY leads DESC LIMIT 5").all(UNKNOWN, siteId, dayStart(range.start), dayEnd(range.end)) as Array<{ label: string; leads: number; qualified: number }>;
+  const leadChannels = db.prepare("SELECT COALESCE(NULLIF(TRIM(channel),''),?) AS label,COUNT(*) AS leads,SUM(CASE WHEN qualified=1 THEN 1 ELSE 0 END) AS qualified FROM leads WHERE site_id=? AND created_at>=? AND created_at<=? GROUP BY label ORDER BY leads DESC, label ASC LIMIT 5").all(UNKNOWN, siteId, dayStart(range.start), dayEnd(range.end)) as Array<{ label: string; leads: number; qualified: number }>;
   if (leadChannels.length) {
     whatHappened.push({ title: "询盘来源", items: leadChannels.map((row) => String(row.label) + "：" + row.leads + " 条询盘，其中有效 " + row.qualified + " 条。" + (String(row.label) === UNKNOWN ? "（未归因，单列不摊入其他渠道）" : "")) });
   }

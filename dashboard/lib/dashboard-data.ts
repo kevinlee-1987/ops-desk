@@ -197,44 +197,44 @@ export function getDashboardSnapshot(siteId?: string, requestedDays?: number): D
   }
   const trafficTrend = Array.from(trendMap.values()).sort((a, b) => a.date.localeCompare(b.date));
 
-  const trafficSources = mapTraffic(db.prepare("SELECT channel AS label,SUM(users) AS users,SUM(sessions) AS sessions,0 AS pageViews FROM ga_channel_metrics WHERE date>=? AND site_id IN (" + marks + ") GROUP BY channel ORDER BY sessions DESC LIMIT 10").all(rangeStart, ...ids) as TrafficBreakdown[]);
-  const landingPages = mapTraffic(db.prepare("SELECT page_path AS label,SUM(users) AS users,SUM(sessions) AS sessions,SUM(page_views) AS pageViews FROM ga_page_metrics WHERE date>=? AND site_id IN (" + marks + ") GROUP BY page_path ORDER BY pageViews DESC LIMIT 10").all(rangeStart, ...ids) as TrafficBreakdown[]);
-  const events = (db.prepare("SELECT event_name AS label,SUM(event_count) AS events,SUM(users) AS users FROM ga_event_metrics WHERE date>=? AND site_id IN (" + marks + ") GROUP BY event_name ORDER BY events DESC LIMIT 12").all(rangeStart, ...ids) as EventBreakdown[]).map((row) => ({ label: String(row.label), events: Number(row.events), users: Number(row.users) }));
+  const trafficSources = mapTraffic(db.prepare("SELECT channel AS label,SUM(users) AS users,SUM(sessions) AS sessions,0 AS pageViews FROM ga_channel_metrics WHERE date>=? AND site_id IN (" + marks + ") GROUP BY channel ORDER BY sessions DESC, channel ASC LIMIT 10").all(rangeStart, ...ids) as TrafficBreakdown[]);
+  const landingPages = mapTraffic(db.prepare("SELECT page_path AS label,SUM(users) AS users,SUM(sessions) AS sessions,SUM(page_views) AS pageViews FROM ga_page_metrics WHERE date>=? AND site_id IN (" + marks + ") GROUP BY page_path ORDER BY pageViews DESC, page_path ASC LIMIT 10").all(rangeStart, ...ids) as TrafficBreakdown[]);
+  const events = (db.prepare("SELECT event_name AS label,SUM(event_count) AS events,SUM(users) AS users FROM ga_event_metrics WHERE date>=? AND site_id IN (" + marks + ") GROUP BY event_name ORDER BY events DESC, event_name ASC LIMIT 12").all(rangeStart, ...ids) as EventBreakdown[]).map((row) => ({ label: String(row.label), events: Number(row.events), users: Number(row.users) }));
 
   const latestWindow = (table: string) => (db.prepare("SELECT MAX(snapshot_date) AS value FROM " + table + " WHERE window_days=? AND site_id IN (" + marks + ")").get(rangeDays, ...ids) as { value: string | null }).value;
   const querySnapshot = latestWindow("gsc_query_window_metrics");
   const pageSnapshot = latestWindow("gsc_page_window_metrics");
   const seoSelect = (label: string) => "SELECT " + label + " AS label,SUM(clicks) AS clicks,SUM(impressions) AS impressions,CASE WHEN SUM(impressions)>0 THEN CAST(SUM(clicks) AS REAL)/SUM(impressions) ELSE 0 END AS ctr,CASE WHEN SUM(impressions)>0 THEN SUM(average_position*impressions)/SUM(impressions) ELSE 0 END AS position ";
   const keywords = querySnapshot
-    ? mapSeo(db.prepare(seoSelect("query") + "FROM gsc_query_window_metrics WHERE snapshot_date=? AND window_days=? AND site_id IN (" + marks + ") GROUP BY query ORDER BY clicks DESC,impressions DESC LIMIT 10").all(querySnapshot, rangeDays, ...ids) as SeoBreakdown[])
+    ? mapSeo(db.prepare(seoSelect("query") + "FROM gsc_query_window_metrics WHERE snapshot_date=? AND window_days=? AND site_id IN (" + marks + ") GROUP BY query ORDER BY clicks DESC,impressions DESC,query ASC LIMIT 10").all(querySnapshot, rangeDays, ...ids) as SeoBreakdown[])
     : [];
   const seoPages = pageSnapshot
-    ? mapSeo(db.prepare(seoSelect("page_url") + "FROM gsc_page_window_metrics WHERE snapshot_date=? AND window_days=? AND site_id IN (" + marks + ") GROUP BY page_url ORDER BY clicks DESC,impressions DESC LIMIT 10").all(pageSnapshot, rangeDays, ...ids) as SeoBreakdown[])
+    ? mapSeo(db.prepare(seoSelect("page_url") + "FROM gsc_page_window_metrics WHERE snapshot_date=? AND window_days=? AND site_id IN (" + marks + ") GROUP BY page_url ORDER BY clicks DESC,impressions DESC,page_url ASC LIMIT 10").all(pageSnapshot, rangeDays, ...ids) as SeoBreakdown[])
     : [];
 
   // 国家：标出是否命中站点配置的目标市场，用来判断流量质量而不只是流量大小。
   // 目标市场可以写国家，也可以写「北美」「欧洲」这类区域，多个用逗号分隔。
   // 区域靠 GA4 的 continent / subContinent 判断，不自己维护国家清单。
   const targets = Array.from(new Set(scopedSites.flatMap((site) => parseTargets(site.targetCountry))));
-  const countries = (db.prepare("SELECT country AS label,MAX(continent) AS continent,SUM(users) AS users,SUM(sessions) AS sessions,SUM(conversions) AS conversions FROM ga_country_metrics WHERE date>=? AND site_id IN (" + marks + ") GROUP BY country ORDER BY users DESC LIMIT 12").all(rangeStart, ...ids) as Array<{ label: string; continent: string | null; users: number; sessions: number; conversions: number }>)
+  const countries = (db.prepare("SELECT country AS label,MAX(continent) AS continent,SUM(users) AS users,SUM(sessions) AS sessions,SUM(conversions) AS conversions FROM ga_country_metrics WHERE date>=? AND site_id IN (" + marks + ") GROUP BY country ORDER BY users DESC, country ASC").all(rangeStart, ...ids) as Array<{ label: string; continent: string | null; users: number; sessions: number; conversions: number }>)
     .map((row) => ({ label: String(row.label), users: Number(row.users), sessions: Number(row.sessions), conversions: Number(row.conversions),
       isTarget: matchesTarget({ country: String(row.label), continent: row.continent }, targets) }));
 
   // 来源明细：渠道大类之下的一层，例如把 "AI Assistant" 拆成 chatgpt.com / perplexity.ai。
-  const sources = (db.prepare("SELECT source,medium,SUM(users) AS users,SUM(sessions) AS sessions,SUM(conversions) AS conversions FROM ga_source_metrics WHERE date>=? AND site_id IN (" + marks + ") GROUP BY source,medium ORDER BY users DESC LIMIT 15").all(rangeStart, ...ids) as Array<{ source: string; medium: string; users: number; sessions: number; conversions: number }>)
+  const sources = (db.prepare("SELECT source,medium,SUM(users) AS users,SUM(sessions) AS sessions,SUM(conversions) AS conversions FROM ga_source_metrics WHERE date>=? AND site_id IN (" + marks + ") GROUP BY source,medium ORDER BY users DESC, source ASC, medium ASC LIMIT 15").all(rangeStart, ...ids) as Array<{ source: string; medium: string; users: number; sessions: number; conversions: number }>)
     .map((row) => ({ source: String(row.source), medium: String(row.medium), users: Number(row.users), sessions: Number(row.sessions), conversions: Number(row.conversions) }));
 
   // 设备：B2B 站点若移动端占比过高，通常说明流量结构与采购决策场景不匹配。
-  const devices = (db.prepare("SELECT device AS label,SUM(users) AS users,SUM(sessions) AS sessions,SUM(conversions) AS conversions FROM ga_device_metrics WHERE date>=? AND site_id IN (" + marks + ") GROUP BY device ORDER BY users DESC").all(rangeStart, ...ids) as Array<{ label: string; users: number; sessions: number; conversions: number }>)
+  const devices = (db.prepare("SELECT device AS label,SUM(users) AS users,SUM(sessions) AS sessions,SUM(conversions) AS conversions FROM ga_device_metrics WHERE date>=? AND site_id IN (" + marks + ") GROUP BY device ORDER BY users DESC, device ASC").all(rangeStart, ...ids) as Array<{ label: string; users: number; sessions: number; conversions: number }>)
     .map((row) => ({ label: String(row.label), users: Number(row.users), sessions: Number(row.sessions), conversions: Number(row.conversions) }));
 
   // 出站联系点击：WhatsApp / Messenger 这类跳出站点的联系方式，按渠道拆。
-  const outboundClicks = (db.prepare("SELECT link_domain AS domain,channel,SUM(events) AS events,SUM(users) AS users FROM ga_outbound_clicks WHERE date>=? AND site_id IN (" + marks + ") GROUP BY link_domain,channel ORDER BY events DESC LIMIT 30").all(rangeStart, ...ids) as Array<{ domain: string; channel: string; events: number; users: number }>)
+  const outboundClicks = (db.prepare("SELECT link_domain AS domain,channel,SUM(events) AS events,SUM(users) AS users FROM ga_outbound_clicks WHERE date>=? AND site_id IN (" + marks + ") GROUP BY link_domain,channel ORDER BY events DESC, link_domain ASC, channel ASC LIMIT 30").all(rangeStart, ...ids) as Array<{ domain: string; channel: string; events: number; users: number }>)
     .map((row) => ({ domain: String(row.domain), contact: getContactLabel(String(row.domain)), channel: String(row.channel), events: Number(row.events), users: Number(row.users), isContact: isContactChannel(String(row.domain)) }));
 
   const pairSnapshot = latestWindow("gsc_query_page_metrics");
   const pairRows = pairSnapshot
-    ? (db.prepare("SELECT query,page_url AS pageUrl,SUM(clicks) AS clicks,SUM(impressions) AS impressions,CASE WHEN SUM(impressions)>0 THEN CAST(SUM(clicks) AS REAL)/SUM(impressions) ELSE 0 END AS ctr,CASE WHEN SUM(impressions)>0 THEN SUM(average_position*impressions)/SUM(impressions) ELSE 0 END AS position FROM gsc_query_page_metrics WHERE snapshot_date=? AND window_days=? AND site_id IN (" + marks + ") GROUP BY query,page_url ORDER BY impressions DESC").all(pairSnapshot, rangeDays, ...ids) as QueryPagePair[])
+    ? (db.prepare("SELECT query,page_url AS pageUrl,SUM(clicks) AS clicks,SUM(impressions) AS impressions,CASE WHEN SUM(impressions)>0 THEN CAST(SUM(clicks) AS REAL)/SUM(impressions) ELSE 0 END AS ctr,CASE WHEN SUM(impressions)>0 THEN SUM(average_position*impressions)/SUM(impressions) ELSE 0 END AS position FROM gsc_query_page_metrics WHERE snapshot_date=? AND window_days=? AND site_id IN (" + marks + ") GROUP BY query,page_url ORDER BY impressions DESC, query ASC, page_url ASC").all(pairSnapshot, rangeDays, ...ids) as QueryPagePair[])
       .map((row) => ({ query: String(row.query), pageUrl: String(row.pageUrl), clicks: Number(row.clicks), impressions: Number(row.impressions), ctr: Number(row.ctr), position: Number(row.position) }))
     : [];
   const queryPages = pairRows.slice(0, 20);
@@ -291,7 +291,7 @@ export function getDashboardSnapshot(siteId?: string, requestedDays?: number): D
   }));
 
   // 每个站点每个数据源的最近一次同步，用于站点管理页显示连接状态与失败原因。
-  const syncStatus = (db.prepare("SELECT site_id AS siteId,source,status,started_at AS startedAt,finished_at AS finishedAt,records_synced AS recordsSynced,error_message AS errorMessage FROM sync_runs r WHERE started_at=(SELECT MAX(started_at) FROM sync_runs WHERE site_id=r.site_id AND source=r.source)").all() as Array<Record<string, unknown>>)
+  const syncStatus = (db.prepare("SELECT site_id AS siteId,source,status,started_at AS startedAt,finished_at AS finishedAt,records_synced AS recordsSynced,error_message AS errorMessage FROM sync_runs r WHERE started_at=(SELECT MAX(started_at) FROM sync_runs WHERE site_id=r.site_id AND source=r.source) ORDER BY (SELECT domain FROM sites WHERE id=r.site_id) ASC, r.source ASC").all() as Array<Record<string, unknown>>)
     .map((row) => ({ siteId: String(row.siteId), source: String(row.source) as SiteSyncStatus["source"], status: String(row.status), startedAt: String(row.startedAt), finishedAt: row.finishedAt ? String(row.finishedAt) : null, recordsSynced: Number(row.recordsSynced ?? 0), errorMessage: row.errorMessage ? String(row.errorMessage) : null }));
 
   const hasData = users28 > 0 || clicks28 > 0;
@@ -359,6 +359,12 @@ export function getDashboardSnapshot(siteId?: string, requestedDays?: number): D
   if (prevLeads7 > 0 && leads7 === 0) add("leads-zero", "warning", "近 7 天没有任何询盘，上一周期有 " + prevLeads7 + " 个。");
 
   // 目标市场占比过低 —— 流量不小但没打到目标客户，比总量下滑更值得先看
+  // ⚠️ 这里必须用**全量** countries，不能用展示用的前 12 名。
+  //
+  // 原来 countries 查询自带 LIMIT 12，占比的分子分母都从那 12 行算 —— 长尾国家整个
+  // 不在分母里。实测（2026-08-30，28 天窗口）：elandbag 有 53 个国家，513 个用户里有
+  // 140 个不在前 12 名内，占比因此从 32.0% 被算成 27.9%；elandmake 是 48.6% 被算成
+  // 49.8%，而阈值就是 50%。方向不单向 —— 取决于长尾比头部更偏目标还是更不偏。
   const targetUsers = countries.filter((row) => row.isTarget).reduce((total, row) => total + row.users, 0);
   const allUsers = countries.reduce((total, row) => total + row.users, 0);
   if (targets.length > 0 && allUsers >= 30 && targetUsers / allUsers < 0.5) {
@@ -367,8 +373,13 @@ export function getDashboardSnapshot(siteId?: string, requestedDays?: number): D
 
   // 同类相食：同一个词 3 个以上页面在争，权重被分散
   // 抽查里未收录占比过高 —— 未收录的页面永远不会带来自然流量
-  if (indexCoverage.inspected >= 10 && indexCoverage.notIndexed.length / indexCoverage.inspected > 0.3) {
-    add("index-coverage", "warning", "已抽查的 " + indexCoverage.inspected + " 个页面里有 " + indexCoverage.notIndexed.length + " 个未被收录（" + Math.round(indexCoverage.notIndexed.length / indexCoverage.inspected * 100) + "%）。见 SEO 页。");
+  // ⚠️ 分子用 inspected - indexed，**不能**用 notIndexed.length：后者是给页面展示的，
+  // 已经被 slice(0,20) 截断过。抽查 100 页有 60 页未收录时 notIndexed.length 恒为 20，
+  // 比例算成 20%，低于 0.3 阈值 —— 该报的告警不报。indexed 用的是截断前的数，
+  // 所以 inspected - indexed 才是真正的未收录数。
+  const notIndexedTotal = indexCoverage.inspected - indexCoverage.indexed;
+  if (indexCoverage.inspected >= 10 && notIndexedTotal / indexCoverage.inspected > 0.3) {
+    add("index-coverage", "warning", "已抽查的 " + indexCoverage.inspected + " 个页面里有 " + notIndexedTotal + " 个未被收录（" + Math.round(notIndexedTotal / indexCoverage.inspected * 100) + "%）。见 SEO 页。");
   }
 
   const heavy = Array.from(perQuery.entries()).filter(([, rows]) => rows.length >= 3).sort((a, b) => b[1].length - a[1].length);
@@ -386,7 +397,8 @@ export function getDashboardSnapshot(siteId?: string, requestedDays?: number): D
     landingPages,
     keywords,
     seoPages,
-    countries,
+    // 展示只给前 12；上面的 off-target 告警用的是**全量** countries。
+    countries: countries.slice(0, 12),
     sources,
     devices,
     outboundClicks,

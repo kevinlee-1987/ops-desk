@@ -56,7 +56,10 @@ export function getFunnelSnapshot(siteId: string | undefined, days: number): Fun
       "SUM(CASE WHEN qualified=1 THEN 1 ELSE 0 END) AS qualified," +
       "SUM(CASE WHEN stage IN ('quoted','ordered') THEN 1 ELSE 0 END) AS quoted," +
       "SUM(CASE WHEN stage='ordered' THEN 1 ELSE 0 END) AS ordered " +
-      "FROM leads WHERE site_id IN (" + marks + ") AND created_at>=? GROUP BY label ORDER BY leads DESC LIMIT " + limit
+      // 次级键 label ASC 是刻意加的：原来只写 ORDER BY leads DESC，并列行的先后由引擎
+      // 自己定 —— 而这里带 LIMIT，并列时不只是顺序变，**取到哪几行**都会变。
+      // 实测 90 天窗口下有 8 个国家并列 leads=1，卡在 LIMIT 12 的边界上。
+      "FROM leads WHERE site_id IN (" + marks + ") AND created_at>=? GROUP BY label ORDER BY leads DESC, label ASC LIMIT " + limit
     ).all(UNKNOWN, ...ids, from) as Array<Record<string, unknown>>)
       .map((row) => ({
         label: String(row.label),
@@ -103,7 +106,7 @@ export function getFunnelSnapshot(siteId: string | undefined, days: number): Fun
    * 只统计 isContactChannel 的域名：点进 Facebook 主页是浏览，点 wa.me 是要开口谈。
    */
   const contactIntent = (() => {
-    const rows = db.prepare("SELECT channel,link_domain AS domain,SUM(events) AS events,SUM(users) AS users FROM ga_outbound_clicks WHERE site_id IN (" + marks + ") AND date>=? GROUP BY channel,link_domain").all(...ids, startDate(days)) as Array<{ channel: string; domain: string; events: number; users: number }>;
+    const rows = db.prepare("SELECT channel,link_domain AS domain,SUM(events) AS events,SUM(users) AS users FROM ga_outbound_clicks WHERE site_id IN (" + marks + ") AND date>=? GROUP BY channel,link_domain ORDER BY channel ASC,link_domain ASC").all(...ids, startDate(days)) as Array<{ channel: string; domain: string; events: number; users: number }>;
     const byChannel = new Map<string, { channel: string; events: number; users: number; contacts: Set<string> }>();
     for (const row of rows) {
       if (!isContactChannel(String(row.domain))) continue;
