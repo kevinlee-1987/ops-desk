@@ -276,7 +276,54 @@ apply，未动生产。改动：
 
 回滚 = git revert + 原部署脚本重发。
 
-### P2 —— 换库不换语言
+### P2 —— 换库 🔶 建表已完成 2026-08-30，后续步骤待你定（见下）
+
+**已完成：24 张表进 Postgres**（`opsdesk0830_site_metrics_tables.py`，commit `80c6ed3a`）。
+`sites` 在 P0 已建，这里是挂在它下面的其余 24 张。逐表核实：25 张表全部
+`tenant_id` + `RLS on` + policy 1 条。
+
+一处强制改名：ops-desk 的 `orders` → **`site_orders`**。Reacho 已经有一张 `orders`
+（订阅/积分支付订单，`app/models/order.py`），同名不同物。24 张表逐个比对过，
+这是**唯一**一处真撞名。ops-desk 侧 SQL 要跟着改。
+
+四个类型决定：`site_id` TEXT→INTEGER（唯一需要翻译的字段，靠迁移脚本建旧→新 id 映射）；
+业务主键保持 TEXT（改 SERIAL 要多一轮 id 重映射，换不来好处，P5 retire 时再说）；
+日期分 DATE / TIMESTAMPTZ 两种（对应库里本来就有的两种口径）；
+`raw_json` / `sources` 保持 TEXT 不转 JSONB（只被整存整取，转了换不来查询能力，
+却让任何一行历史脏数据都能让整次迁移失败）。
+`alert_notifications` 主键 `key` → `(tenant_id, key)`：不带 tenant_id 会让一个租户的
+告警冷却静默压住另一个租户的同名告警。
+
+---
+
+#### ⚠️ P2 原计划「换库不换语言」经核实代价过高，建议改形
+
+**核实到的事实**：ops-desk 的数据层**整个是同步的**——`dashboard-data` / `funnel-data` /
+`weekly-report` / `keywords` / `leads` 五个模块导出 15 个函数，**没有一个是 async**；
+`node:sqlite` 的 `DatabaseSync` 是同步 API，而 Node 生态里的 Postgres 客户端（`pg`）只有异步。
+
+所以「TS + Postgres」这个中间态要求：135 个 `db.prepare` 调用点、15 个导出函数、
+`dashboard-data.ts` 里那一堆同步小闭包（`sum()` / `daily()` / `capped()` / `realLeads()`）
+全部改成 async，再级联到所有 route handler 和 `(desk)/layout.tsx`。
+**而这些 TypeScript 在 §5 Q1 已拍板的 Python 重写里全部删掉**——是一次性废弃工作。
+
+原计划选这个中间态的理由是「同时换库又换语言，数字对不上时无法二分定位」。
+但**二分不是只有这一种做法**：
+
+> **建议改成**：不动 ops-desk 的 TS 与 SQLite（它继续跑在原机，作为**对照基准**），
+> 直接建 Python 读取层，用同一个窗口跑两边、diff JSON。
+> 老系统全程不变、零风险，而且是真正的 A/B——比「先造一个中间态再比」更干净。
+
+改形后的 P2：
+
+| 步骤 | 内容 | 状态 |
+|---|---|---|
+| P2a | Alembic 建 24 张表 + RLS | ✅ 完成 |
+| P2b | SQLite → Postgres 单向数据搬运脚本（幂等、可重跑，切换前再跑一次） | 待做 |
+| P2c | Python 读取层 + 对数工具（同窗口跑两边，JSON diff 必须为空） | 待做 |
+| — | ops-desk 的 TS 在切换前**一行不改**，继续读 SQLite | — |
+
+净效果：省掉整个 sync→async 改造，安全性不降反升（对照基准是没被动过的生产代码）。
 
 28 张表按 `tenant_id` + RLS 迁进 Reacho 的 Postgres（Alembic 一条 initial revision，
 把四次 addColumn 补的列并进初始建表，三个懒执行的数据迁移改成一次性 data migration）；
