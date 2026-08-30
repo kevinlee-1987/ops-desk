@@ -1,4 +1,6 @@
-@import "tailwindcss";
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
 
 :root { --ink:#17211f; --muted:#64716e; --paper:#f3f4ef; --card:#fffefa; --line:#dfe3da; --pine:#0f4c45; --lime:#c7ed7d; }
 * { box-sizing: border-box; }
