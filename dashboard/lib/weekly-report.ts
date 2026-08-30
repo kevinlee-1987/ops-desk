@@ -1,7 +1,7 @@
 import "server-only";
 import db, { initializeDatabase } from "@/lib/db";
 import { UNKNOWN } from "@/lib/leads";
-import { comparisonWindows } from "@/lib/dates";
+import { comparisonWindows, dayEnd, dayStart } from "@/lib/dates";
 import type { ReportMetric, ReportTodo, WeeklyReport } from "@/lib/types";
 
 /**
@@ -25,9 +25,9 @@ export function getWeeklyReport(siteId: string, weeks = 1): WeeklyReport | null 
     Number((db.prepare("SELECT COALESCE(SUM(" + column + "),0) AS value FROM " + table + " WHERE site_id=? AND " + dateColumn + ">=? AND " + dateColumn + "<=?").get(siteId, from, to) as { value: number }).value);
   // 条件里的值一律走参数绑定：SQLite 把双引号当标识符，拼进 SQL 的中文字面量会被当成列名。
   const countLeads = (from: string, to: string, where = "", params: string[] = []) =>
-    Number((db.prepare("SELECT COUNT(*) AS value FROM leads WHERE site_id=? AND created_at>=? AND created_at<=? " + where).get(siteId, from + "T00:00:00.000Z", to + "T23:59:59.999Z", ...params) as { value: number }).value);
+    Number((db.prepare("SELECT COUNT(*) AS value FROM leads WHERE site_id=? AND created_at>=? AND created_at<=? " + where).get(siteId, dayStart(from), dayEnd(to), ...params) as { value: number }).value);
   const orderAmount = (from: string, to: string) =>
-    Number((db.prepare("SELECT COALESCE(SUM(amount),0) AS value FROM orders WHERE site_id=? AND currency=? AND ordered_at>=? AND ordered_at<=?").get(siteId, site.currency, from + "T00:00:00.000Z", to + "T23:59:59.999Z") as { value: number }).value);
+    Number((db.prepare("SELECT COALESCE(SUM(amount),0) AS value FROM orders WHERE site_id=? AND currency=? AND ordered_at>=? AND ordered_at<=?").get(siteId, site.currency, dayStart(from), dayEnd(to)) as { value: number }).value);
   const weightedPosition = (from: string, to: string) =>
     Number((db.prepare("SELECT CASE WHEN SUM(impressions)>0 THEN SUM(average_position*impressions)/SUM(impressions) ELSE 0 END AS value FROM gsc_daily_metrics WHERE site_id=? AND date>=? AND date<=?").get(siteId, from, to) as { value: number }).value);
 
@@ -77,7 +77,7 @@ export function getWeeklyReport(siteId: string, weeks = 1): WeeklyReport | null 
   if (channelItems.length) whatHappened.push({ title: "渠道变化", items: channelItems });
 
   // 3. 询盘归因去向 —— 哪些渠道/国家在真正带来询盘
-  const leadChannels = db.prepare("SELECT COALESCE(NULLIF(TRIM(channel),''),?) AS label,COUNT(*) AS leads,SUM(CASE WHEN qualified=1 THEN 1 ELSE 0 END) AS qualified FROM leads WHERE site_id=? AND created_at>=? AND created_at<=? GROUP BY label ORDER BY leads DESC LIMIT 5").all(UNKNOWN, siteId, range.start + "T00:00:00.000Z", range.end + "T23:59:59.999Z") as Array<{ label: string; leads: number; qualified: number }>;
+  const leadChannels = db.prepare("SELECT COALESCE(NULLIF(TRIM(channel),''),?) AS label,COUNT(*) AS leads,SUM(CASE WHEN qualified=1 THEN 1 ELSE 0 END) AS qualified FROM leads WHERE site_id=? AND created_at>=? AND created_at<=? GROUP BY label ORDER BY leads DESC LIMIT 5").all(UNKNOWN, siteId, dayStart(range.start), dayEnd(range.end)) as Array<{ label: string; leads: number; qualified: number }>;
   if (leadChannels.length) {
     whatHappened.push({ title: "询盘来源", items: leadChannels.map((row) => String(row.label) + "：" + row.leads + " 条询盘，其中有效 " + row.qualified + " 条。" + (String(row.label) === UNKNOWN ? "（未归因，单列不摊入其他渠道）" : "")) });
   }
@@ -121,7 +121,7 @@ export function getWeeklyReport(siteId: string, weeks = 1): WeeklyReport | null 
   const unknownLeads = countLeads(range.start, range.end, "AND (channel=? OR channel IS NULL)", [UNKNOWN]);
   if (totalLeads > 0) dataQuality.push("询盘归因：" + (totalLeads - unknownLeads) + "/" + totalLeads + " 条可归因，" + unknownLeads + " 条未知（单列，未摊入任何渠道）。");
   else dataQuality.push("本周期没有询盘记录；「询盘」相关结论无数据支撑。");
-  const unlinkedOrders = Number((db.prepare("SELECT COUNT(*) AS value FROM orders WHERE site_id=? AND lead_id IS NULL AND ordered_at>=? AND ordered_at<=?").get(siteId, range.start + "T00:00:00.000Z", range.end + "T23:59:59.999Z") as { value: number }).value);
+  const unlinkedOrders = Number((db.prepare("SELECT COUNT(*) AS value FROM orders WHERE site_id=? AND lead_id IS NULL AND ordered_at>=? AND ordered_at<=?").get(siteId, dayStart(range.start), dayEnd(range.end)) as { value: number }).value);
   if (unlinkedOrders) dataQuality.push("有 " + unlinkedOrders + " 笔订单未能连回询盘，不参与渠道赢单率计算。");
   dataQuality.push("Google Trends 数据若存在，均为手动导入的官方 CSV，为相对热度，不等于搜索量。");
 

@@ -56,7 +56,19 @@ function addColumn(conn: DatabaseSync, table: string, column: string, definition
   conn.exec("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition);
 }
 
-/** 建表 + 补列。按库记账：每接一个新租户，它那个空库都要完整跑一遍。 */
+/**
+ * 建表 + 补列。按库记账：每接一个新租户，它那个空库都要完整跑一遍。
+ *
+ * 2026-08-30 移除三张**从来没有写入方**的表(28 → 25)：
+ * - `gsc_query_metrics` / `gsc_page_metrics`：早期按天存 GSC 词与页面的设计，
+ *   后来被 `gsc_*_window_metrics` 取代，但建表语句和读取方留下了。后果不只是多三张
+ *   空表 —— `ai-analysis.ts` 一直把它们当成两路输入喂给模型，模型收到的是两个空数组。
+ * - `alerts`：告警是 `dashboard-data.ts` 每次现算的，从不落库。
+ *
+ * **存量库里的这三张表不会被删掉**：它们是空的，留着无害，而写一条 DROP 迁移就要作用到
+ * 所有租户库上(见 deploy/DEPLOY.md 的备份要求)。为三张空表承担那个风险不值得，
+ * 并入 Reacho 时新库直接不建它们。
+ */
 export function initializeDatabase() { const name=databaseName(); ensureSchema(name); }
 
 function ensureSchema(name: string) { if(migrated.has(name)) return; const conn=connections.get(name) ?? connection(); conn.exec(`
@@ -73,8 +85,6 @@ function ensureSchema(name: string) { if(migrated.has(name)) return; const conn=
  CREATE TABLE IF NOT EXISTS ga_source_metrics (site_id TEXT NOT NULL,date TEXT NOT NULL,source TEXT NOT NULL,medium TEXT NOT NULL,users INTEGER NOT NULL,sessions INTEGER NOT NULL,conversions INTEGER NOT NULL,PRIMARY KEY(site_id,date,source,medium));
  CREATE TABLE IF NOT EXISTS ai_providers (id TEXT PRIMARY KEY,name TEXT NOT NULL,protocol TEXT NOT NULL,endpoint TEXT NOT NULL,api_key TEXT NOT NULL,model TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS gsc_daily_metrics (site_id TEXT NOT NULL,date TEXT NOT NULL,clicks INTEGER NOT NULL,impressions INTEGER NOT NULL,ctr REAL NOT NULL,average_position REAL NOT NULL,PRIMARY KEY(site_id,date));
- CREATE TABLE IF NOT EXISTS gsc_query_metrics (site_id TEXT NOT NULL,date TEXT NOT NULL,query TEXT NOT NULL,clicks INTEGER NOT NULL,impressions INTEGER NOT NULL,ctr REAL NOT NULL,average_position REAL NOT NULL,PRIMARY KEY(site_id,date,query));
- CREATE TABLE IF NOT EXISTS gsc_page_metrics (site_id TEXT NOT NULL,date TEXT NOT NULL,page_url TEXT NOT NULL,clicks INTEGER NOT NULL,impressions INTEGER NOT NULL,ctr REAL NOT NULL,average_position REAL NOT NULL,PRIMARY KEY(site_id,date,page_url));
  CREATE TABLE IF NOT EXISTS gsc_query_window_metrics (site_id TEXT NOT NULL,snapshot_date TEXT NOT NULL,window_days INTEGER NOT NULL,query TEXT NOT NULL,clicks INTEGER NOT NULL,impressions INTEGER NOT NULL,ctr REAL NOT NULL,average_position REAL NOT NULL,PRIMARY KEY(site_id,snapshot_date,window_days,query));
  CREATE TABLE IF NOT EXISTS gsc_page_window_metrics (site_id TEXT NOT NULL,snapshot_date TEXT NOT NULL,window_days INTEGER NOT NULL,page_url TEXT NOT NULL,clicks INTEGER NOT NULL,impressions INTEGER NOT NULL,ctr REAL NOT NULL,average_position REAL NOT NULL,PRIMARY KEY(site_id,snapshot_date,window_days,page_url));
  CREATE TABLE IF NOT EXISTS gsc_query_page_metrics (site_id TEXT NOT NULL,snapshot_date TEXT NOT NULL,window_days INTEGER NOT NULL,query TEXT NOT NULL,page_url TEXT NOT NULL,clicks INTEGER NOT NULL,impressions INTEGER NOT NULL,ctr REAL NOT NULL,average_position REAL NOT NULL,PRIMARY KEY(site_id,snapshot_date,window_days,query,page_url));
@@ -94,7 +104,6 @@ function ensureSchema(name: string) { if(migrated.has(name)) return; const conn=
  CREATE INDEX IF NOT EXISTS idx_orders_site_date ON orders(site_id,ordered_at);
  CREATE TABLE IF NOT EXISTS data_import_runs (id TEXT PRIMARY KEY,site_id TEXT NOT NULL,kind TEXT NOT NULL,status TEXT NOT NULL,label TEXT,started_at TEXT NOT NULL,finished_at TEXT,total_rows INTEGER NOT NULL DEFAULT 0,created_rows INTEGER NOT NULL DEFAULT 0,updated_rows INTEGER NOT NULL DEFAULT 0,failed_rows INTEGER NOT NULL DEFAULT 0,error_report TEXT,FOREIGN KEY(site_id) REFERENCES sites(id));
  CREATE TABLE IF NOT EXISTS alert_notifications (key TEXT PRIMARY KEY,channel TEXT NOT NULL,last_sent_at TEXT NOT NULL);
- CREATE TABLE IF NOT EXISTS alerts (id TEXT PRIMARY KEY,site_id TEXT NOT NULL,severity TEXT NOT NULL,message TEXT NOT NULL,created_at TEXT NOT NULL,resolved_at TEXT,FOREIGN KEY(site_id) REFERENCES sites(id));
  `);
  // 首次响应目标时长（小时）。超过它的询盘会进告警和周报待办。
  addColumn(conn, "sites", "response_sla_hours", "INTEGER NOT NULL DEFAULT 24");

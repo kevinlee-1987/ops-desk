@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { comparisonWindows, isValidTimeZone, safeTimeZone, shiftDate, todayIn, windowStart } from "../lib/dates.ts";
+import { comparisonWindows, dayEnd, dayStart, isValidTimeZone, safeTimeZone, shiftDate, todayIn, windowStart } from "../lib/dates.ts";
 
 // 2026-07-28 04:00 UTC：在上海已经是 28 号中午，在洛杉矶还是 27 号晚上。
 // 这正是「服务器时区当边界」会整体错一天的场景。
@@ -45,4 +45,23 @@ test("an invalid timezone falls back instead of throwing", () => {
   assert.equal(safeTimeZone(null), "UTC");
   assert.equal(safeTimeZone("America/Los_Angeles"), "America/Los_Angeles");
   assert.doesNotThrow(() => todayIn("Not/AZone", acrossMidnight));
+});
+
+test("day boundaries make a date comparable with ISO timestamp columns", () => {
+  // 库里有两种日期口径：GA / GSC 存 YYYY-MM-DD，leads / orders 存完整 ISO 时间戳。
+  // 拿前者直接比后者，字符串比较会把边界那天整天漏掉。
+  assert.equal(dayStart("2026-08-30"), "2026-08-30T00:00:00.000Z");
+  assert.equal(dayEnd("2026-08-30"), "2026-08-30T23:59:59.999Z");
+
+  // 这两条是这两个函数存在的全部理由：当天最早和最晚的一条记录都必须落在闭区间内。
+  const firstMoment = "2026-08-30T00:00:00.000Z";
+  const lastMoment = "2026-08-30T23:59:59.998Z";
+  assert.ok(firstMoment >= dayStart("2026-08-30"));
+  assert.ok(lastMoment <= dayEnd("2026-08-30"));
+
+  // 裸日期当下界会漏掉当天 —— 这就是不收敛时每个调用点各写各的所埋的坑。
+  assert.ok(!("2026-08-30T09:15:00.000Z" <= "2026-08-30"));
+
+  // 相邻两天的区间不重叠：前一天的上界严格小于后一天的下界。
+  assert.ok(dayEnd("2026-08-30") < dayStart("2026-08-31"));
 });

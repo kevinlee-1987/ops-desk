@@ -3,7 +3,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import db, { initializeDatabase } from "@/lib/db";
 import { normalizeRangeDays, type DateRangeDays } from "@/lib/dashboard-data";
-import { comparisonWindows } from "@/lib/dates";
+import { comparisonWindows, dayEnd, dayStart } from "@/lib/dates";
 import { AI_KEY_PURPOSE, openCredential, sealCredential } from "@/lib/secrets";
 import { AUTOMATED_PROXY_NOTE, assessTrafficQuality, describeSuspectDay } from "@/lib/traffic-quality";
 import type { AiAnalysis, AiProvider } from "@/lib/types";
@@ -182,20 +182,6 @@ export async function createAiAnalysis(input: { providerId: string; siteId: stri
       + " GROUP BY " + dimensions + ",period ORDER BY " + order + " DESC",
     ).all(...dimensionArgs), cap);
 
-  /**
-   * ctr 与 average_position 不能相加,也不能直接取平均 —— 直接平均会让一个 1 次展现的
-   * 长尾词和一个 500 次展现的词等权,算出来的排名是错的。按展现量加权还原。
-   */
-  const gscDimension = (label: string, table: string, dimensions: string, cap: number) =>
-    capped(label, db.prepare(
-      "SELECT " + dimensions + "," + periodCase
-      + ",SUM(clicks) AS clicks,SUM(impressions) AS impressions"
-      + ",ROUND(CAST(SUM(clicks) AS REAL)/NULLIF(SUM(impressions),0),4) AS ctr"
-      + ",ROUND(SUM(average_position*impressions)/NULLIF(SUM(impressions),0),1) AS average_position"
-      + " FROM " + table + " WHERE site_id=? AND date>=? AND date<=?"
-      + " GROUP BY " + dimensions + ",period ORDER BY impressions DESC",
-    ).all(...dimensionArgs), cap);
-
   // query×page 是快照表：只取最新一期快照，窗口天数对齐分析窗口（28 天快照兜底）。
   const qpSnapshot = db.prepare("SELECT snapshot_date,window_days FROM gsc_query_page_metrics WHERE site_id=? AND window_days IN (?,28) ORDER BY snapshot_date DESC, window_days=? DESC LIMIT 1").get(input.siteId, days, days) as { snapshot_date: string; window_days: number } | undefined;
   const queryPages = qpSnapshot
@@ -204,9 +190,9 @@ export async function createAiAnalysis(input: { providerId: string; siteId: stri
   if (qpSnapshot) notes.push("queryPages is a single Search Console snapshot dated " + qpSnapshot.snapshot_date + " covering the trailing " + qpSnapshot.window_days + " days.");
 
   // 询盘给原文（message 截断防个别超长粘贴），邮箱/电话与分析无关，不送出门。
-  const leads = db.prepare("SELECT created_at,company,country,message,landing_page,referrer,channel,utm_source,utm_medium,utm_campaign,keyword,product_line,stage,qualified,estimated_amount,currency,first_response_at FROM leads WHERE site_id=? AND created_at>=? AND created_at<=? ORDER BY created_at").all(input.siteId, range.previousStart + "T00:00:00.000Z", range.end + "T23:59:59.999Z") as Array<Record<string, unknown>>;
+  const leads = db.prepare("SELECT created_at,company,country,message,landing_page,referrer,channel,utm_source,utm_medium,utm_campaign,keyword,product_line,stage,qualified,estimated_amount,currency,first_response_at FROM leads WHERE site_id=? AND created_at>=? AND created_at<=? ORDER BY created_at").all(input.siteId, dayStart(range.previousStart), dayEnd(range.end)) as Array<Record<string, unknown>>;
   for (const lead of leads) if (typeof lead.message === "string" && lead.message.length > 500) lead.message = lead.message.slice(0, 500) + "…";
-  const orders = db.prepare("SELECT ordered_at,lead_id,amount,currency,status FROM orders WHERE site_id=? AND ordered_at>=? AND ordered_at<=? ORDER BY ordered_at").all(input.siteId, range.previousStart + "T00:00:00.000Z", range.end + "T23:59:59.999Z");
+  const orders = db.prepare("SELECT ordered_at,lead_id,amount,currency,status FROM orders WHERE site_id=? AND ordered_at>=? AND ordered_at<=? ORDER BY ordered_at").all(input.siteId, dayStart(range.previousStart), dayEnd(range.end));
 
   // 机器人日判定。基线要往窗口之前多取 28 天，否则窗口开头几天没有基线可算。
   const quality = assessTrafficQuality(
@@ -237,8 +223,13 @@ export async function createAiAnalysis(input: { providerId: string; siteId: stri
     gaDeviceTotals: gaDimension("gaDeviceTotals", "ga_device_metrics", "device", ",SUM(sessions) AS sessions,SUM(conversions) AS conversions", "users", 50),
     gaEventTotals: gaDimension("gaEventTotals", "ga_event_metrics", "event_name", ",SUM(event_count) AS event_count", "event_count", 200),
     gaPageTotals: gaDimension("gaPageTotals", "ga_page_metrics", "page_path", ",SUM(sessions) AS sessions,SUM(page_views) AS page_views,SUM(conversions) AS conversions", "page_views", 300),
-    gscQueryTotals: gscDimension("gscQueryTotals", "gsc_query_metrics", "query", 300),
-    gscPageTotals: gscDimension("gscPageTotals", "gsc_page_metrics", "page_url", 300),
+    // 2026-08-30 移除 gscQueryTotals / gscPageTotals：它们读的
+    // gsc_query_metrics / gsc_page_metrics **从来没有写入方**(见 lib/db.ts 的说明),
+    // 送给模型的一直是两个空数组。删掉不损失任何信息。
+    // ⚠️ 但这意味着模型现在**没有**逐词、逐页的搜索表现数据 —— 数据其实存在于
+    // gsc_query_window_metrics / gsc_page_window_metrics,只是那两张是快照表
+    // (snapshot_date + window_days),给不出本期/上期对比,接进来要照 queryPages
+    // 那样单独说明窗口。要不要补是一个独立决定,不在这次清理范围内。
     queryPages,
     leads,
     orders,

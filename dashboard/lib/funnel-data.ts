@@ -1,7 +1,7 @@
 import "server-only";
 import db, { initializeDatabase } from "@/lib/db";
 import { UNKNOWN } from "@/lib/leads";
-import { windowStart } from "@/lib/dates";
+import { dayStart, windowStart } from "@/lib/dates";
 import { getContactLabel, isContactChannel } from "@/lib/channel-label";
 import type { FunnelBreakdown, FunnelSnapshot, FunnelStage, ImportRun } from "@/lib/types";
 
@@ -21,8 +21,8 @@ export function getFunnelSnapshot(siteId: string | undefined, days: number): Fun
   // 窗口按站点时区切，理由见 lib/dates.ts
   const zone = target[0]?.timezone ?? "UTC";
   const startDate = (n: number) => windowStart(n, zone);
-  const from = startDate(days) + "T00:00:00.000Z";
-  const previousFrom = startDate(days * 2) + "T00:00:00.000Z";
+  const from = dayStart(startDate(days));
+  const previousFrom = dayStart(startDate(days * 2));
 
   const count = (where: string, params: string[] = []) =>
     Number((db.prepare("SELECT COUNT(*) AS value FROM leads WHERE site_id IN (" + marks + ") AND created_at>=? " + where).get(...ids, from, ...params) as { value: number }).value);

@@ -43,3 +43,24 @@ export function comparisonWindows(days: number, timeZone: string, now: Date = ne
   const previousStart = shiftDate(previousEnd, -(days - 1));
   return { start, end, previousStart, previousEnd };
 }
+
+/**
+ * 跨口径边界：把日历日期变成能和 ISO 时间戳列比较的字符串。
+ *
+ * 库里有**两种日期口径**：GA / GSC 的指标表存 `YYYY-MM-DD`（Google 就是按天给的），
+ * 而 `leads.created_at` / `orders.ordered_at` 存完整 ISO 时间戳。上面那些窗口函数
+ * 算出来的是前者，拿去比后者必须补上时间部分，否则字符串比较会把边界那天整天漏掉
+ * （`"2026-08-30" < "2026-08-30T09:15:00.000Z"` 恒真）。
+ *
+ * 原来这个拼接散在 6 个文件、12 处，各写各的字面量。收敛到这里有两个理由：
+ * 一是漏写一处就是静默少一天的数据，谁也看不出来；二是并入 Reacho 之后这两列会变成
+ * `TIMESTAMPTZ`，届时改这两个函数即可，不用再去 12 个地方找。
+ */
+export function dayStart(date: string): string {
+  return date + "T00:00:00.000Z";
+}
+
+/** 见 {@link dayStart}。用 .999Z 而不是下一天的 00:00 —— 查询里的比较是闭区间 `<=`。 */
+export function dayEnd(date: string): string {
+  return date + "T23:59:59.999Z";
+}

@@ -2,7 +2,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import db, { initializeDatabase } from "@/lib/db";
 import { authMode } from "@/lib/auth";
-import { isValidTimeZone, windowStart } from "@/lib/dates";
+import { dayStart, isValidTimeZone, windowStart } from "@/lib/dates";
 import { matchesTarget, parseTargets } from "@/lib/target-market";
 import { getContactLabel, isContactChannel } from "@/lib/channel-label";
 import { assessTrafficQuality, describeSuspectDay } from "@/lib/traffic-quality";
@@ -95,8 +95,8 @@ export function deleteSite(id: string, confirmDomain: string): { status: "delete
   // 漏一张表就是留下孤儿行：单租户模式下 seedSite 用的是固定 id，删站之后重新种同一个
   // id，上一轮留下的数据会原样复活挂到新站点上。加新指标表时记得同步加进来。
   const tables = ["ga_daily_metrics", "ga_page_metrics", "ga_channel_metrics", "ga_event_metrics", "ga_country_metrics", "ga_source_metrics", "ga_device_metrics", "ga_outbound_clicks",
-    "gsc_daily_metrics", "gsc_query_metrics", "gsc_page_metrics", "gsc_query_window_metrics", "gsc_page_window_metrics", "gsc_query_page_metrics",
-    "url_inspections", "sitemap_status", "keyword_catalog", "keyword_trend_metrics", "leads", "orders", "data_import_runs", "sync_runs", "alerts"];
+    "gsc_daily_metrics", "gsc_query_window_metrics", "gsc_page_window_metrics", "gsc_query_page_metrics",
+    "url_inspections", "sitemap_status", "keyword_catalog", "keyword_trend_metrics", "leads", "orders", "data_import_runs", "sync_runs"];
   // lead_stage_events 挂在 leads 上，要先删它再删 leads，否则会留下孤儿行。
   db.prepare("DELETE FROM lead_stage_events WHERE lead_id IN (SELECT id FROM leads WHERE site_id=?)").run(id);
   for (const table of tables) {
@@ -153,7 +153,7 @@ export function getDashboardSnapshot(siteId?: string, requestedDays?: number): D
   const realLeads = (from: string, to?: string) => Number((db.prepare("SELECT COUNT(*) AS value FROM leads WHERE site_id IN (" + marks + ") AND created_at>=?" + (to ? " AND created_at<?" : "")).get(...ids, from, ...(to ? [to] : [])) as { value: number }).value);
   const hasLeadRecords = Number((db.prepare("SELECT COUNT(*) AS value FROM leads WHERE site_id IN (" + marks + ")").get(...ids) as { value: number }).value) > 0;
   const leadsSource: "leads" | "ga4" = hasLeadRecords ? "leads" : "ga4";
-  const leads7 = hasLeadRecords ? realLeads(start7 + "T00:00:00.000Z") : gaLeads7;
+  const leads7 = hasLeadRecords ? realLeads(dayStart(start7)) : gaLeads7;
 
   // 上一等长周期：当期是 [start7, 今天]，上期就是 [start14, start7)。
   // 页面顶部一直写着「与上一等长周期对比」，这里把它真正算出来。
@@ -165,13 +165,13 @@ export function getDashboardSnapshot(siteId?: string, requestedDays?: number): D
   const prevClicks7 = sumBetween("gsc_daily_metrics", "clicks", start14, start7);
   const prevClicks28 = sumBetween("gsc_daily_metrics", "clicks", start56, start28);
   const prevLeads7 = hasLeadRecords
-    ? realLeads(start14 + "T00:00:00.000Z", start7 + "T00:00:00.000Z")
+    ? realLeads(dayStart(start14), dayStart(start7))
     : Number((db.prepare("SELECT COALESCE(SUM(users),0) AS value FROM ga_event_metrics WHERE event_name=? AND date>=? AND date<? AND site_id IN (" + marks + ")").get("generate_lead", start14, start7, ...ids) as { value: number }).value);
   // 订单金额只统计站点本币，其他币种在漏斗页按币种单列，不在这里凭空换算。
   const siteCurrency = scopedSites[0]?.currency ?? "USD";
   const orderAmount = (from: string, to?: string) => Number((db.prepare("SELECT COALESCE(SUM(amount),0) AS value FROM orders WHERE site_id IN (" + marks + ") AND currency=? AND ordered_at>=?" + (to ? " AND ordered_at<?" : "")).get(...ids, siteCurrency, from, ...(to ? [to] : [])) as { value: number }).value);
-  const orderAmount7 = orderAmount(start7 + "T00:00:00.000Z");
-  const prevOrderAmount7 = orderAmount(start14 + "T00:00:00.000Z", start7 + "T00:00:00.000Z");
+  const orderAmount7 = orderAmount(dayStart(start7));
+  const prevOrderAmount7 = orderAmount(dayStart(start14), dayStart(start7));
   // 上期为 0 时百分比没有意义，返回 null 让 UI 显示「—」而不是 +∞ 或 +100%。
   const delta = (current: number, previous: number) => previous > 0 ? (current - previous) / previous : null;
   const deltas = { users7d: delta(users7, prevUsers7), users28d: delta(users28, prevUsers28), clicks7d: delta(clicks7, prevClicks7), clicks28d: delta(clicks28, prevClicks28), leads7d: delta(leads7, prevLeads7), orderAmount7d: delta(orderAmount7, prevOrderAmount7) };

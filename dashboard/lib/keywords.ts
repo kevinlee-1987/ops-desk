@@ -2,7 +2,7 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import db, { initializeDatabase } from "@/lib/db";
-import { windowStart } from "@/lib/dates";
+import { dayStart, windowStart } from "@/lib/dates";
 import type { KeywordOpportunity, KeywordRow, KeywordSnapshot, PageOpportunity } from "@/lib/types";
 
 /** B2B 意图分类。只是初值，人工改过（manual_status=1）之后不再被自动覆盖。 */
@@ -229,7 +229,7 @@ export function getKeywordSnapshot(siteId: string, days: number): KeywordSnapsho
   const zone = (db.prepare("SELECT timezone FROM sites WHERE id=?").get(siteId) as { timezone: string } | undefined)?.timezone ?? "UTC";
   const from = windowStart(windowDays, zone);
   const pageViews = db.prepare("SELECT page_path AS path,SUM(page_views) AS views FROM ga_page_metrics WHERE site_id=? AND date>=? GROUP BY page_path ORDER BY views DESC LIMIT 20").all(siteId, from) as Array<{ path: string; views: number }>;
-  const leadsByPage = new Map((db.prepare("SELECT landing_page AS page,COUNT(*) AS leads FROM leads WHERE site_id=? AND created_at>=? GROUP BY landing_page").all(siteId, from + "T00:00:00.000Z") as Array<{ page: string | null; leads: number }>)
+  const leadsByPage = new Map((db.prepare("SELECT landing_page AS page,COUNT(*) AS leads FROM leads WHERE site_id=? AND created_at>=? GROUP BY landing_page").all(siteId, dayStart(from)) as Array<{ page: string | null; leads: number }>)
     .filter((row) => row.page).map((row) => [String(row.page).replace(/^https?:\/\/[^/]+/, ""), Number(row.leads)]));
   const pageOpportunities: PageOpportunity[] = pageViews
     .filter((row) => Number(row.views) >= 30 && (leadsByPage.get(String(row.path)) ?? 0) === 0)
