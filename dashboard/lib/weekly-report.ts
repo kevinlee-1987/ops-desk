@@ -114,9 +114,15 @@ export function getWeeklyReport(siteId: string, weeks = 1): WeeklyReport | null 
   }
 
   // 数据完整性：结论建立在什么数据上，必须说清楚
+  // 时间与数字的格式**必须钉死**，不能吃运行环境的默认值：
+  //   - 同步时间原来走 toLocaleString("zh-CN") 不带 timeZone，用的是**宿主机时区**。
+  //     既不是站点时区也不是 UTC —— 同一份数据在开发机和容器里会显示不同的时间。
+  //     现在钉到站点时区（跟窗口边界同一个口径）。
+  //   - 指标数字原来走 toLocaleString() 不带 locale，用的是 Node 进程的默认 ICU。
+  //     一份中文周报里的千分位格式由部署环境决定，这不该由环境说了算。钉成 en-US。
   const dataQuality: string[] = [];
   const lastSync = db.prepare("SELECT source,MAX(finished_at) AS finishedAt FROM sync_runs WHERE site_id=? AND status='success' GROUP BY source").all(siteId) as Array<{ source: string; finishedAt: string | null }>;
-  for (const row of lastSync) dataQuality.push(String(row.source).toUpperCase() + " 最近成功同步：" + (row.finishedAt ? new Date(String(row.finishedAt)).toLocaleString("zh-CN") : "无"));
+  for (const row of lastSync) dataQuality.push(String(row.source).toUpperCase() + " 最近成功同步：" + (row.finishedAt ? new Date(String(row.finishedAt)).toLocaleString("zh-CN", { timeZone: site.timezone }) : "无"));
   const totalLeads = countLeads(range.start, range.end);
   const unknownLeads = countLeads(range.start, range.end, "AND (channel=? OR channel IS NULL)", [UNKNOWN]);
   if (totalLeads > 0) dataQuality.push("询盘归因：" + (totalLeads - unknownLeads) + "/" + totalLeads + " 条可归因，" + unknownLeads + " 条未知（单列，未摊入任何渠道）。");
@@ -135,7 +141,7 @@ export function getWeeklyReport(siteId: string, weeks = 1): WeeklyReport | null 
   lines.push("");
   lines.push("| 指标 | 本期 | 上期 | 变化 |");
   lines.push("|---|---|---|---|");
-  for (const row of metrics) lines.push("| " + row.label + " | " + row.current.toLocaleString() + (row.unit ? " " + row.unit : "") + " | " + row.previous.toLocaleString() + (row.unit ? " " + row.unit : "") + " | " + pct(row.delta) + " |");
+  for (const row of metrics) lines.push("| " + row.label + " | " + row.current.toLocaleString("en-US") + (row.unit ? " " + row.unit : "") + " | " + row.previous.toLocaleString("en-US") + (row.unit ? " " + row.unit : "") + " | " + pct(row.delta) + " |");
   lines.push("| 平均排名 | " + (position ? position.toFixed(1) : "—") + " | " + (previousPosition ? previousPosition.toFixed(1) : "—") + " | " + (position && previousPosition ? (position < previousPosition ? "上升 " + (previousPosition - position).toFixed(1) + " 位" : "下降 " + (position - previousPosition).toFixed(1) + " 位") : "—") + " |");
   for (const section of whatHappened) {
     lines.push("");

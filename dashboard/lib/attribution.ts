@@ -117,8 +117,17 @@ export function attributeChannel(input: {
 export function normalizeStage(value: string | null, qualified: boolean): Stage {
   const raw = (value ?? "").trim().toLowerCase();
   if (!raw) return qualified ? "qualified" : "inquiry";
-  if (/lost|流失|丢单|关闭/.test(raw)) return "lost";
-  if (/order|ordered|下单|返单|成交|po\b/.test(raw)) return "ordered";
+  // 「成交」的信号必须先看一眼再判流失。
+  //
+  // 原来 lost 的正则排在最前面且用子串匹配，而「关闭」是个中性词 —— CRM 里
+  // 「关闭赢单」「已关闭-成交」这类写法同时带着「关闭」和「成交」，会被判成 lost，
+  // 已成交的单子就从漏斗末端凭空消失了。所以 lost 只在**没有任何成交信号**时成立。
+  //
+  // 成交信号故意只收明确表示「赢」的词（won / 赢单 / 成交），不含「下单/返单」——
+  // 否则「取消下单」这类也会被挡在 lost 之外。won 要求整词，不然 wonder 会命中。
+  const won = /\bwon\b|赢单|成交/.test(raw);
+  if (!won && /lost|流失|丢单|关闭/.test(raw)) return "lost";
+  if (/order|ordered|下单|返单|成交|赢单|\bwon\b|po\b/.test(raw)) return "ordered";
   if (/quote|quoted|报价|议价/.test(raw)) return "quoted";
   if (/qualified|mql|sql|有效|接受/.test(raw)) return "qualified";
   return qualified ? "qualified" : "inquiry";

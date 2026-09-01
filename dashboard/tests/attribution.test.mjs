@@ -77,6 +77,21 @@ test("stage normalisation accepts English, Chinese and CRM wording", () => {
   assert.equal(normalizeStage("something unmapped", false), "inquiry");
 });
 
+test("closed-won 不能因为带着「关闭」就被判成流失", () => {
+  // 「关闭」是中性词：CRM 里既有「关闭赢单」也有「关闭输单」。原来 lost 的正则排在
+  // 最前面且是子串匹配，这类已成交的单子会被判成 lost —— 漏斗末端凭空少一笔，
+  // 而且不会报错，只会让「订单」那一层变小。
+  assert.equal(normalizeStage("关闭赢单", false), "ordered");
+  assert.equal(normalizeStage("已关闭-成交", false), "ordered");
+  assert.equal(normalizeStage("Closed Won", false), "ordered");
+  // 真的输了仍然是 lost
+  assert.equal(normalizeStage("Closed Lost", false), "lost");
+  assert.equal(normalizeStage("关闭", false), "lost");
+  assert.equal(normalizeStage("丢单", false), "lost");
+  // won 要求整词：wonder 里的 won 不算
+  assert.equal(normalizeStage("wonderful lead", false), "inquiry");
+});
+
 test("later stages imply qualified so the funnel never widens downward", () => {
   assert.equal(isQualified("inquiry", false), false);
   assert.equal(isQualified("inquiry", true), true);
