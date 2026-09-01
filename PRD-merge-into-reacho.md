@@ -659,5 +659,45 @@ PRD 原文要求删掉 ops-desk 的 OAuth 客户端整套与 single 模式的四
 
 ## 7. 本次没做的事
 
+> ⚠️ 这一节写于 2026-08-30 拍板之前，当时确实一个文件都没动。现在 P0–P4 已经落地，
+> 各期的实际改动记在上面每一期自己的小节里。**唯一仍然成立的一条**：ops-desk 旧仓库的
+> 拆除（OAuth 整套 + single 模式四处分支）没有执行，理由与顺序见 P4。
+
 本文档只做盘点与方案，**没有修改 ops-desk 或 Reacho-AI 的任何文件**。
 拍板后按 P0 → P5 逐期开工，每期结束请你验一次再进下一期。
+
+---
+
+## 8. 仓库布局：Reacho 侧有两路在并行
+
+2026-09-01 起，Reacho-AI 仓库上**同时有两路 Claude 会话在动**（本项目的合并工作，
+以及另一路做站点工作台前端与 TODO 分组的）。共用一棵工作树时出过一次事故：
+另一路把本路还没提交的 P3 改动当成「工作树里已存在的并行工作」一并提交了
+（commit `e4d00851`，内容没被改动，但归属混了）。同一天还发生过反向的一次：
+本路在共用树上 `git checkout -b` 建分支，等于把主树切到了本路的分支上 ——
+另一路再提交就会提到别人的分支去。
+
+所以现在按 worktree 隔开：
+
+| 目录 | 分支 | 归属 |
+|---|---|---|
+| `E:\agent\Reacho-AI` | `master` | 另一路（他们直接提交 master） |
+| `E:\agent\Reacho-AI-p4` | `feat/site-workbench-p4` | 本项目的 Reacho 侧改动 |
+
+两者共用同一个 `.git`，分支互不影响。**开新一期时从 worktree 里开分支，不要回主树
+切分支** —— 在共用树上 `git checkout` 会把另一路正在编辑的文件一起换掉。
+合并回主线：`git checkout master && git merge feat/site-workbench-p4`（可快进）。
+
+被 `.gitignore` 的那几样是**链过去的，不是复制的**（改一边两边都变）：
+
+| 路径 | 方式 |
+|---|---|
+| `backend/.venv`、`frontend/node_modules` | 目录联接 `mklink /J` |
+| `backend/.env`、`fcm-service-account.json`、`frontend/.env.local` | 硬链接 `mklink /H` |
+
+选链接而不是复制，是因为 `.env` 一旦复制就会开始分叉，而两棵树连的还是同一个
+Postgres —— 配置不一致时最难查。代价是 `.venv` 与 `node_modules` 共享：
+**另一路装了新依赖，这边立刻跟着变**，装依赖前要意识到这一点。
+
+> 另一路是靠 Reacho 仓库里的 `TODO.md` 协同的，本文件他们看不到。
+> 这条分工需要他们知道的话，得在那边说一句。
