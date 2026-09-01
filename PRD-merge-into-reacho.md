@@ -327,7 +327,7 @@ apply，未动生产。改动：
 |---|---|---|
 | P2a | Alembic 建 24 张表 + RLS | ✅ 完成 |
 | P2b | SQLite → Postgres 单向数据搬运脚本（幂等、可重跑，切换前再跑一次） | ✅ 完成 |
-| P2c | Python 读取层 + 对数工具（同窗口跑两边，JSON diff 必须为空） | ✅ 读取层完成 |
+| P2c | Python 读取层 + 对数工具（同窗口跑两边，JSON diff 必须为空） | ✅ 完成（2026-09-01 复跑 24 组 0 差异） |
 
 #### P2c 已完成 2026-08-30
 
@@ -368,6 +368,37 @@ ORM 会把我们正要比对的表达式藏起来。
 
 净效果：省掉整个 sync→async 改造，安全性不降反升（对照基准是没被动过的生产代码）。
 
+#### P2c 对数验收通过 2026-09-01
+
+**这次是重新跑一遍闸门，不是复述 08-30 的结论。**先按「搬运与对数背靠背」的规矩
+重来一遍：旧面板自 08-31 起又自动同步过（`ga_country_metrics` 从 738 涨到 760 行），
+所以先让旧面板把当天的同步跑完、落定，再重跑镜像搬运（25 张表行数逐表一致、
+37 项值核对 0 差异），然后才对数。
+
+**闸门结果：2 站 × 4 端点 × 3 窗口 = 24 组，全部 0 差异。**
+`generatedAt` / `alerts[].createdAt` 照旧只校验形态、显式打印，不比取值。
+
+**第一轮复跑抓出一条 08-30 漏掉的**：`keywords / elandbag.com / 90 天` 报
+「元素完全相同但顺序不同」——`df7ca82` 那次「ORDER BY 全部补上确定次级键」漏了
+`keywords.ts:231`。核对数据后确认不只是显示顺序：90 天窗口里 `/factory.html` 与
+`/blog.html` 都是 58 次浏览，另有两页并列 14 次**正好卡在 LIMIT 20 的第 20/21 位**——
+并列一变，**取到哪几页**都会变。
+
+顺着这条把两边的 ORDER BY 逐条对了一遍，旧侧还差 12 处（新侧移植时都已补上），
+全部按「新旧两边同改」补齐：
+
+- `keywords.ts`：承接页 `page_url ASC`、trends 序列 `country`（rising() 取的是序列
+  最后一条，顺序变结论就变）、词库 `keyword`、页面浏览 `page_path ASC`、
+  落地页分组 `landing_page ASC`
+- `weekly-report.ts`：排名变化 `c.query ASC`、渠道 `SUM(users) DESC, channel ASC`、
+  超期询盘 `id ASC`（同批导入的 `created_at` 可能完全相同）、同步失败 `r.source ASC`、
+  机会词 `k.keyword ASC`、零询盘页 `page_path ASC`、最近同步 `source ASC`
+- `dashboard-data.ts`：未收录 URL `url ASC`、排名变化 `c.query ASC`、
+  同步失败 `si.name ASC, r.source ASC`、SLA 告警 `si.name ASC`
+
+补完再跑，24 组全绿。**这条也说明「上次全绿」不能当结论用**：闸门要在每次改动后
+重跑，而不是引用一次历史结果。
+
 #### P2b 已完成 2026-08-30（Reacho commit `86ce3c4f`）
 
 两个脚本配套：`scripts/import_ops_desk_sqlite.py`（搬）+ `scripts/verify_ops_desk_import.py`（验）。
@@ -398,14 +429,156 @@ ORM 会把我们正要比对的表达式藏起来。
 > （dashboard-data 34KB + weekly-report 15KB + keywords 17KB + funnel-data）
 > 同时换库又换语言，出了数字对不上的问题将无法二分定位。**见 §5 第 1 问。**
 
-### P3 —— 长任务下沉
+### P3 —— 长任务下沉 ✅ 后端与同步任务态完成 2026-09-01（AI 分析页面移植留 P4）
 
 site sync、reacho 同步、AI 分析改成 Celery 任务 + 状态轮询；
-auto-sync 从「请求冷启动 setInterval」改成 `beat_schedule` + `_for_each_tenant`，
-显式处理 contextvar 不进线程池这一条。前端加任务态 UI。
+auto-sync 从「请求冷启动 setInterval」改成 `beat_schedule` + `_for_each_tenant`。
 回滚 = 保留旧的同步端点并用开关切回，两条路径共存一个版本周期。
 
-### P4 —— 登录与挂载
+#### 已完成（Reacho 侧新增 `services/site_sync/` + `tasks/site_sync_tasks.py`）
+
+| 步骤 | 内容 | 状态 |
+|---|---|---|
+| P3a | 任务骨架：`site_sync` / `site_ai_report` 两个任务 + `tick_site_sync` beat（每小时看一眼，到期判据仍是 6 小时） | ✅ |
+| P3b | GA4 / Search Console / 索引检查移植（九份报表 + 三个窗口 + 每轮 40 条 inspect） | ✅ 真实数据跑通 |
+| P3c | 询盘同步：不再走 HTTP，直读同库 `prospects` | ✅ |
+| P3d | AI 分析下沉 + 计费动作 `ai_site_report` | ✅ |
+| P3e | 提交/轮询 API（4 个端点）+ 前端同步任务态 | ✅ |
+| — | AI 分析的**页面**（选模型、看报告）随其余页面在 P4 移植 | ⬜ |
+
+**§3.3 点名的那个坑（contextvar 不进线程池）在这一版结构上就不存在了。**
+原计划要用 `google-api-python-client`，那套客户端是同步阻塞的，放进任务就得丢线程池，
+而租户上下文不会跟过去 —— RLS 失明不报错，只会让任务看不到数据或看到别人的。
+改用 `httpx.AsyncClient` 直接打三个 REST 端点后全程单线程单事件循环，
+顺带省掉两个新依赖（只留已有的 `google-auth` 取 token）。
+
+**询盘同步少了一整段。** 旧实现拿 `rcho_` agent token 打自己的 REST 列表接口、翻页
+最多一万条、再在内存里按 source 过滤。同库之后一条 SQL 就够，跟着消失的是：60 天到期
+且不能续期的 token（每个租户都注定在第 61 天走到那条分支）、「同一账号在别处重新登录
+会撤销这里的 token」这条隐蔽失效路径、以及翻页上限。
+**但过滤口径逐条保住**：`source` 恰好等于站点域名、且 `archived_at IS NULL` ——
+后者是旧实现走列表接口默认参数带来的，直连数据库时「默认过滤」不存在，
+不显式写出来就等于悄悄把漏斗第一层的分母放宽了。
+
+#### 写入路径的对数（这次不是只测「跑通」）
+
+用 elandbag.com 的真实数据跑了一次完整同步（79 秒，正是它不能待在 HTTP 请求里的原因），
+再把新实现写进 Postgres 的行与旧面板写进 SQLite 的行逐行比：
+
+| 表 | 旧 | 新 | 差异 |
+|---|---|---|---|
+| ga_daily_metrics | 74 | 74 | 0 |
+| gsc_daily_metrics | 77 | 77 | 0 |
+| ga_page_metrics | 961 | 961 | 0 |
+| ga_channel_metrics | 186 | 186 | 0 |
+| ga_country_metrics | 354 | 354 | 0 |
+| ga_source_metrics | 192 | 192 | 0 |
+| ga_outbound_clicks | 26 | 26 | 0 |
+| gsc_query_window_metrics | 2747 | 2747 | 0 |
+
+这一遍同时验掉了两处最容易错的：**先清窗口再整表写**（GA4 让已归因的行整行消失，
+只 upsert 会留幽灵行）与**页面归一化后先合并再写**（1004 行 GA 明细合并成 961 行）。
+
+#### Q4 拍板落地（2026-09-01：同步不计费、AI 分析计费）
+
+- **同步不计费，改用配额**：每站每天 12 次，自动同步（6 小时一次，占 4 次）也计入，
+  超了回 429 并把原因说清楚。按次扣积分会让人为了省积分不同步 —— 面板的数字一旦
+  不新鲜就不可信了，那比省下的几分钱贵得多。
+- **AI 分析计费**：新增 `ai_site_report`，与 `ai_background` / `ai_draft` 同族按次收。
+  预扣在调用之前、失败与「模型返回空文本」都退回 —— 没拿到结论不该扣钱。
+  ⚠️ **单价还没定**：`credit_prices` 里没有这一行就是免费（`_price` 返回空即不扣），
+  上线前要在后台把价定了，否则护栏形同虚设。
+
+#### 一并处置的旧账
+
+- **D1 询盘源没有搬**（§5 Q6 的落地）：它依赖一个全账号的 Cloudflare D1 读 token，
+  多租户下不成立；网站表单的归因信息现在由 Reacho 自己的 `prospects.utm_*` 承载。
+- **`ai_providers` 表进入退役状态**（§3.5）：AI 分析改走 Reacho 的 `core/llm.chat()`，
+  provider/model 按功能配、key 从 app_settings 或 env 取。P5 收尾时删表。
+
+#### 需要你决定 / 需要你的手
+
+1. **要不要把 `prospects.utm_*` 接进询盘归因？** P0 建的那几列现在就在同一张表里，
+   技术上随手就能带上，接上之后询盘就不再全是「未知」渠道了。**但它会当场改变历史
+   询盘的渠道分布**，是业务口径变更，不该由一次移植顺手做掉。
+2. **Reacho 的 `.env` 要加 `GOOGLE_APPLICATION_CREDENTIALS`**（本次验证是用环境变量
+   临时指向 ops-desk 那份服务账号跑的，没写进 .env）。
+3. **prod 要起 `celery beat`**，否则 `tick-site-sync` 不会跑，自动同步等于没有。
+4. **`ai_site_report` 的单价**（见上）。
+
+#### 现状与验证
+
+- 新增 14 个 pytest 用例（写入层 9 + AI 分析 5）+ 3 个端点用例，全绿；
+  相关既有用例（billing / admin / site rules / attribution）46 个全绿。
+- 本地 dev 库在验证后已用搬运脚本还原成 SQLite 的镜像，P2 的对数基线未被污染。
+
+### P4 —— 登录与挂载 🔶 Reacho 侧挂载完成 2026-09-01，旧仓库的拆除**未执行**（见下）
+
+#### 已完成（都在 Reacho 侧）
+
+| 项 | 内容 | 状态 |
+|---|---|---|
+| 页面挂载 | `/site` 六个页签：仪表盘 / 漏斗 / 关键词 / 周报 / **AI 分析** / **站点管理** | ✅ |
+| 两份导航清单 | `Sidebar.tsx` 的 `NAV_GROUPS`（已有）+ `CommandPalette.tsx` 的 `NAV`（本次补） | ✅ |
+| AI 分析页 | 提交 → 轮询 → 渲染，接的是 P3 下沉好的任务；旧页那一整块「模型接口配置」不再需要 | ✅ |
+| 站点管理页 | 建站 / 改 GA4 属性与 GSC 资源 / 删站（要求原样敲域名）+ 服务账号邮箱 | ✅ |
+| 站点 CRUD 接口 | `POST/PATCH/DELETE /site/sites` + `GET /site/google-access`，**admin 档** | ✅ |
+| 鉴权 | 无需逐个路由挂 —— `AuthTenantMiddleware` 对所有 `/api/` 业务路由统一 401；前端 `/site` 不在 `PUBLIC_PATHS` | ✅ 已核 |
+
+**没有站点 CRUD 之前，`sites` 是一张只能靠 DBA 写的表**（现有两个站是搬运脚本导进去的）。
+挂载不只是「页面能打开」，还得包括新租户自己走完接入：建站 → 拿服务账号邮箱去 Google
+授权 → 填属性 ID → 同步。所以管理页在一个站都没有时也必须能进 —— 外壳原来那句
+「还没有站点」会把新租户挡在门外，这次改成提示与内容并存。
+
+#### 顺带修掉的两个真问题
+
+1. **AI 分析结果曾是一条跨租户读路径。** 结果按 `task_id` 从 Celery 的 result backend
+   取，而 **RLS 在那里不存在** —— 其余站点端点的隔离全靠取数走数据库兜着，这一条不走。
+   `task_id` 是 uuid，但「猜不到」从来不是隔离。现在任务结果里带 `tenantId`，端点比一次，
+   对不上回 404（不是 403：告诉对方「有这么个任务但你不能看」本身就是信息泄漏）。
+   缺 `tenantId` 的旧结果也不放行。
+2. **域名必须转小写**。`sites` 上有 `CHECK (domain = lower(domain))`（P0 为「按域名对齐
+   `prospects.source`」定的），而旧实现的建站接口不转 —— 用户填 `ElandBag.com` 会撞在
+   约束上，报出来的是一句数据库错误。新接口在入口处归一化（连 `https://` 和结尾斜杠一起）。
+
+删站也不再手写「要清哪些表」的清单：24 张指标表的外键都是 `ON DELETE CASCADE`。
+旧实现在代码里维护那份表名清单，加一张新表忘了同步就会留下孤儿行。
+**`prospects` 不跟着删**（外键是 `SET NULL`）—— 站点是面板这一侧的概念，
+删掉它不该顺手删掉 CRM 里的客资。
+
+#### ⚠️ 旧仓库的拆除：**清单已列，本次没有执行**
+
+PRD 原文要求删掉 ops-desk 的 OAuth 客户端整套与 single 模式的四处分支，且**必须一起删，
+漏一处就是无鉴权路径**。这件事**不能在切换之前做**：ops-desk 现在还在 VPS 上服务 Kevin，
+而本期的回滚方案正是「域名指回旧机、旧 systemd 服务不停」。先删就等于把回滚路径拆了。
+
+所以它归入**切换日清单**，按这个顺序：
+
+1. 停 ops-desk 的自动同步（先停写，避免两边同时往各自的库里写）
+2. 最后一次跑搬运脚本（`import_ops_desk_sqlite.py`，幂等，补上影子期新增的行）
+3. 再跑一次对数闸门（2 站 × 4 端点 × 3 窗口，必须 0 差异）
+4. `desk.reachoai.com` 改成 302 到 `/site`，**保留至少一个版本周期**
+5. 观察一个版本周期；期间旧机与旧 systemd 服务保持不动
+6. 确认无回滚需求后，再在 ops-desk 仓库里**一次性**删掉：
+   `proxy.ts`、`app/api/auth/*`、控制库的 `reacho_tokens`、`secrets.ts` 的会话密封，
+   以及 single 模式的四处分支（`seedSite`、`reacho.ts:66` 的 env token、
+   `proxy.ts:22` 的放行、`page.tsx:12` 的免会话渲染）
+
+#### 还需要你的手
+
+1. **Caddy 上的 302**（第 4 步）——属于线上入口配置，我没有动。
+2. **`GOOGLE_APPLICATION_CREDENTIALS` 写进 Reacho 的 `.env`**（P3 遗留的同一条）。
+3. **谁能建站**：现在是 admin。如果希望业务员也能自助接站，改
+   `core/permissions.py` 里那条注释指向的路由权限即可。
+
+#### 现状与验证
+
+- 前端 `tsc --noEmit` 与 `eslint app/site` 干净（只剩 `report/page.tsx` 一条既有的 unused 警告）。
+- 站点端点用例 24 个全绿（新增站点 CRUD 4 个 + AI 结果跨租户 1 个）。
+- **改动碰到了对数验收过的读取层**（`SiteRow` 加了两列给管理页用），
+  所以按规矩把 P2 的闸门整套重跑了一遍：**24 组仍然 0 差异**。
+
+### P4 —— 原始计划（保留原文）
 
 删掉 OAuth 客户端整套（`proxy.ts`、`app/api/auth/*`、控制库的 `reacho_tokens`、`secrets.ts` 的会话密封）
 与 single 模式的**四处分支**（`seedSite`、`reacho.ts:66` 的 env token、`proxy.ts:22` 的放行、
