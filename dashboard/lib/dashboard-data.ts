@@ -246,7 +246,7 @@ export function getDashboardSnapshot(siteId?: string, requestedDays?: number): D
   // 索引覆盖：sitemap 提交量 vs 实际确认收录。inspected < submitted 是正常的，
   // 因为 URL Inspection 是每轮同步查一批、轮换推进的。
   const submitted = Number((db.prepare("SELECT COALESCE(SUM(submitted),0) AS value FROM sitemap_status WHERE site_id IN (" + marks + ")").get(...ids) as { value: number }).value);
-  const inspectionRows = db.prepare("SELECT url,coverage_state AS coverageState,verdict FROM url_inspections WHERE site_id IN (" + marks + ")").all(...ids) as Array<{ url: string; coverageState: string; verdict: string }>;
+  const inspectionRows = db.prepare("SELECT url,coverage_state AS coverageState,verdict FROM url_inspections WHERE site_id IN (" + marks + ") ORDER BY url ASC").all(...ids) as Array<{ url: string; coverageState: string; verdict: string }>;
   const notIndexed = inspectionRows.filter((row) => row.verdict !== "PASS").map((row) => ({ url: String(row.url), coverageState: String(row.coverageState) }));
   const indexCoverage = { submitted, inspected: inspectionRows.length, indexed: inspectionRows.length - notIndexed.length, notIndexed: notIndexed.slice(0, 20) };
 
@@ -255,7 +255,7 @@ export function getDashboardSnapshot(siteId?: string, requestedDays?: number): D
   let risers: RankMover[] = [];
   let fallers: RankMover[] = [];
   if (snapshotDates.length === 2) {
-    const movers = (db.prepare("SELECT c.query,SUM(c.impressions) AS impressions,SUM(c.clicks) AS clicks,SUM(c.average_position*c.impressions)/NULLIF(SUM(c.impressions),0) AS position,SUM(p.average_position*p.impressions)/NULLIF(SUM(p.impressions),0) AS previousPosition FROM gsc_query_window_metrics c JOIN gsc_query_window_metrics p ON p.site_id=c.site_id AND p.query=c.query AND p.window_days=c.window_days AND p.snapshot_date=? WHERE c.snapshot_date=? AND c.window_days=? AND c.site_id IN (" + marks + ") GROUP BY c.query HAVING SUM(c.impressions)>=3 AND SUM(p.impressions)>0").all(snapshotDates[1], snapshotDates[0], rangeDays, ...ids) as RankMover[])
+    const movers = (db.prepare("SELECT c.query,SUM(c.impressions) AS impressions,SUM(c.clicks) AS clicks,SUM(c.average_position*c.impressions)/NULLIF(SUM(c.impressions),0) AS position,SUM(p.average_position*p.impressions)/NULLIF(SUM(p.impressions),0) AS previousPosition FROM gsc_query_window_metrics c JOIN gsc_query_window_metrics p ON p.site_id=c.site_id AND p.query=c.query AND p.window_days=c.window_days AND p.snapshot_date=? WHERE c.snapshot_date=? AND c.window_days=? AND c.site_id IN (" + marks + ") GROUP BY c.query HAVING SUM(c.impressions)>=3 AND SUM(p.impressions)>0 ORDER BY c.query ASC").all(snapshotDates[1], snapshotDates[0], rangeDays, ...ids) as RankMover[])
       .map((row) => ({ query: String(row.query), position: Number(row.position), previousPosition: Number(row.previousPosition), delta: Number(row.position) - Number(row.previousPosition), impressions: Number(row.impressions), clicks: Number(row.clicks) }))
       .filter((row) => Math.abs(row.delta) >= 1);
     risers = movers.filter((row) => row.delta < 0).sort((a, b) => a.delta - b.delta).slice(0, 10);
@@ -307,7 +307,7 @@ export function getDashboardSnapshot(siteId?: string, requestedDays?: number): D
   if (!configured && !hasData) add("connection", "info", "GA4 and Search Console are not connected. All metrics are zero, not real performance.");
 
   // 最近一次同步失败
-  const failed = db.prepare("SELECT si.name AS site,r.source,r.error_message AS error FROM sync_runs r JOIN sites si ON si.id=r.site_id WHERE r.site_id IN (" + marks + ") AND r.status='failed' AND r.started_at=(SELECT MAX(started_at) FROM sync_runs WHERE site_id=r.site_id AND source=r.source) ").all(...ids) as Array<{ site: string; source: string; error: string | null }>;
+  const failed = db.prepare("SELECT si.name AS site,r.source,r.error_message AS error FROM sync_runs r JOIN sites si ON si.id=r.site_id WHERE r.site_id IN (" + marks + ") AND r.status='failed' AND r.started_at=(SELECT MAX(started_at) FROM sync_runs WHERE site_id=r.site_id AND source=r.source) ORDER BY si.name ASC, r.source ASC").all(...ids) as Array<{ site: string; source: string; error: string | null }>;
   const sourceName = (source: string) => source === "ga4" ? "GA4" : source === "gsc" ? "Search Console" : "索引检查";
   for (const row of failed) add("sync-" + row.site + "-" + row.source, "error", sourceName(row.source) + " 最近一次同步失败：" + (row.error ?? "未知错误").slice(0, 120), row.site);
 
@@ -350,7 +350,7 @@ export function getDashboardSnapshot(siteId?: string, requestedDays?: number): D
   }
 
   // 首次响应超时 —— B2B 里响应速度直接决定赢单率，比任何流量指标都该先看
-  const slaBreaches = db.prepare("SELECT si.name AS site,si.response_sla_hours AS sla,COUNT(*) AS overdue,MAX((julianday('now')-julianday(l.created_at))*24) AS worst FROM leads l JOIN sites si ON si.id=l.site_id WHERE l.site_id IN (" + marks + ") AND l.first_response_at IS NULL AND l.responded=0 AND (julianday('now')-julianday(l.created_at))*24 > si.response_sla_hours GROUP BY si.id").all(...ids) as Array<{ site: string; sla: number; overdue: number; worst: number }>;
+  const slaBreaches = db.prepare("SELECT si.name AS site,si.response_sla_hours AS sla,COUNT(*) AS overdue,MAX((julianday('now')-julianday(l.created_at))*24) AS worst FROM leads l JOIN sites si ON si.id=l.site_id WHERE l.site_id IN (" + marks + ") AND l.first_response_at IS NULL AND l.responded=0 AND (julianday('now')-julianday(l.created_at))*24 > si.response_sla_hours GROUP BY si.id ORDER BY si.name ASC").all(...ids) as Array<{ site: string; sla: number; overdue: number; worst: number }>;
   for (const row of slaBreaches) {
     add("sla-" + row.site, "error", "有 " + row.overdue + " 条询盘超过 " + row.sla + " 小时仍未首次响应，最久的已等待 " + Math.round(Number(row.worst)) + " 小时。", row.site);
   }

@@ -52,7 +52,7 @@ export function getWeeklyReport(siteId: string, weeks = 1): WeeklyReport | null 
   // 1. 排名变化最大的关键词 —— 解释自然点击为什么涨或跌
   const snapshots = (db.prepare("SELECT DISTINCT snapshot_date AS date FROM gsc_query_window_metrics WHERE site_id=? AND window_days=28 ORDER BY snapshot_date DESC LIMIT 2").all(siteId) as Array<{ date: string }>).map((row) => String(row.date));
   if (snapshots.length === 2) {
-    const movers = (db.prepare("SELECT c.query,SUM(c.impressions) AS impressions,SUM(c.average_position*c.impressions)/NULLIF(SUM(c.impressions),0) AS position,SUM(p.average_position*p.impressions)/NULLIF(SUM(p.impressions),0) AS previousPosition FROM gsc_query_window_metrics c JOIN gsc_query_window_metrics p ON p.site_id=c.site_id AND p.query=c.query AND p.window_days=c.window_days AND p.snapshot_date=? WHERE c.snapshot_date=? AND c.window_days=28 AND c.site_id=? GROUP BY c.query HAVING SUM(c.impressions)>=5").all(snapshots[1], snapshots[0], siteId) as Array<{ query: string; impressions: number; position: number; previousPosition: number }>)
+    const movers = (db.prepare("SELECT c.query,SUM(c.impressions) AS impressions,SUM(c.average_position*c.impressions)/NULLIF(SUM(c.impressions),0) AS position,SUM(p.average_position*p.impressions)/NULLIF(SUM(p.impressions),0) AS previousPosition FROM gsc_query_window_metrics c JOIN gsc_query_window_metrics p ON p.site_id=c.site_id AND p.query=c.query AND p.window_days=c.window_days AND p.snapshot_date=? WHERE c.snapshot_date=? AND c.window_days=28 AND c.site_id=? GROUP BY c.query HAVING SUM(c.impressions)>=5 ORDER BY c.query ASC").all(snapshots[1], snapshots[0], siteId) as Array<{ query: string; impressions: number; position: number; previousPosition: number }>)
       .map((row) => ({ query: String(row.query), impressions: Number(row.impressions), change: Number(row.position) - Number(row.previousPosition), position: Number(row.position) }))
       .filter((row) => Math.abs(row.change) >= 2);
     const down = movers.filter((row) => row.change > 0).sort((a, b) => b.change - a.change).slice(0, 5);
@@ -64,8 +64,8 @@ export function getWeeklyReport(siteId: string, weeks = 1): WeeklyReport | null 
   }
 
   // 2. 渠道增减 —— 说明流量结构变了没有
-  const channelNow = new Map((db.prepare("SELECT channel,SUM(users) AS users FROM ga_channel_metrics WHERE site_id=? AND date>=? AND date<=? GROUP BY channel").all(siteId, range.start, range.end) as Array<{ channel: string; users: number }>).map((row) => [String(row.channel), Number(row.users)]));
-  const channelBefore = new Map((db.prepare("SELECT channel,SUM(users) AS users FROM ga_channel_metrics WHERE site_id=? AND date>=? AND date<=? GROUP BY channel").all(siteId, range.previousStart, range.previousEnd) as Array<{ channel: string; users: number }>).map((row) => [String(row.channel), Number(row.users)]));
+  const channelNow = new Map((db.prepare("SELECT channel,SUM(users) AS users FROM ga_channel_metrics WHERE site_id=? AND date>=? AND date<=? GROUP BY channel ORDER BY SUM(users) DESC, channel ASC").all(siteId, range.start, range.end) as Array<{ channel: string; users: number }>).map((row) => [String(row.channel), Number(row.users)]));
+  const channelBefore = new Map((db.prepare("SELECT channel,SUM(users) AS users FROM ga_channel_metrics WHERE site_id=? AND date>=? AND date<=? GROUP BY channel ORDER BY SUM(users) DESC, channel ASC").all(siteId, range.previousStart, range.previousEnd) as Array<{ channel: string; users: number }>).map((row) => [String(row.channel), Number(row.users)]));
   const channelItems: string[] = [];
   for (const [channel, users] of Array.from(channelNow.entries()).sort((a, b) => b[1] - a[1]).slice(0, 6)) {
     const before = channelBefore.get(channel) ?? 0;
@@ -86,7 +86,9 @@ export function getWeeklyReport(siteId: string, weeks = 1): WeeklyReport | null 
   const addTodo = (priority: "high" | "medium" | "low", text: string, evidence: string) => todos.push({ priority, text, evidence });
 
   // 待办 1：超过 SLA 还没回的询盘
-  const overdue = db.prepare("SELECT name,company,email,created_at AS createdAt FROM leads WHERE site_id=? AND first_response_at IS NULL AND responded=0 AND (julianday('now')-julianday(created_at))*24 > ? ORDER BY created_at ASC LIMIT 10").all(siteId, slaHours) as Array<{ name: string | null; company: string | null; email: string | null; createdAt: string }>;
+  // ORDER BY 补 id ASC：同一次导入的多条线索 created_at 可能完全相同，
+  // 并列时取哪 10 条由引擎定。
+  const overdue = db.prepare("SELECT name,company,email,created_at AS createdAt FROM leads WHERE site_id=? AND first_response_at IS NULL AND responded=0 AND (julianday('now')-julianday(created_at))*24 > ? ORDER BY created_at ASC, id ASC LIMIT 10").all(siteId, slaHours) as Array<{ name: string | null; company: string | null; email: string | null; createdAt: string }>;
   for (const row of overdue) {
     const hours = Math.round((Date.now() - new Date(row.createdAt).getTime()) / 3600000);
     addTodo("high", "回复 " + (row.company || row.name || row.email || "未具名询盘") + " 的询盘。", "已等待 " + hours + " 小时，SLA 目标 " + slaHours + " 小时。");
@@ -98,15 +100,15 @@ export function getWeeklyReport(siteId: string, weeks = 1): WeeklyReport | null 
   }
 
   // 待办 3：同步失败
-  const failed = db.prepare("SELECT source,error_message AS error FROM sync_runs r WHERE site_id=? AND status='failed' AND started_at=(SELECT MAX(started_at) FROM sync_runs WHERE site_id=r.site_id AND source=r.source)").all(siteId) as Array<{ source: string; error: string | null }>;
+  const failed = db.prepare("SELECT source,error_message AS error FROM sync_runs r WHERE site_id=? AND status='failed' AND started_at=(SELECT MAX(started_at) FROM sync_runs WHERE site_id=r.site_id AND source=r.source) ORDER BY r.source ASC").all(siteId) as Array<{ source: string; error: string | null }>;
   for (const row of failed) addTodo("high", "修复 " + String(row.source).toUpperCase() + " 同步。", (row.error ?? "未知错误").slice(0, 120));
 
   // 待办 4：机会清单里最靠前的几条（有有效询盘却无页面 > 排名 4-20）
-  const catalogGaps = db.prepare("SELECT k.keyword,COUNT(l.id) AS leads FROM keyword_catalog k JOIN leads l ON LOWER(TRIM(l.keyword))=k.keyword AND l.site_id=k.site_id AND l.qualified=1 WHERE k.site_id=? AND k.content_status='missing' GROUP BY k.keyword ORDER BY leads DESC LIMIT 3").all(siteId) as Array<{ keyword: string; leads: number }>;
+  const catalogGaps = db.prepare("SELECT k.keyword,COUNT(l.id) AS leads FROM keyword_catalog k JOIN leads l ON LOWER(TRIM(l.keyword))=k.keyword AND l.site_id=k.site_id AND l.qualified=1 WHERE k.site_id=? AND k.content_status='missing' GROUP BY k.keyword ORDER BY leads DESC, k.keyword ASC LIMIT 3").all(siteId) as Array<{ keyword: string; leads: number }>;
   for (const row of catalogGaps) addTodo("medium", "为「" + String(row.keyword) + "」建目标页。", "已带来 " + row.leads + " 条有效询盘，但站上没有页面在排名。");
 
   // 待办 5：有流量但零询盘的页面
-  const deadPages = db.prepare("SELECT page_path AS path,SUM(page_views) AS views FROM ga_page_metrics WHERE site_id=? AND date>=? AND date<=? GROUP BY page_path HAVING views>=50 ORDER BY views DESC LIMIT 3").all(siteId, range.start, range.end) as Array<{ path: string; views: number }>;
+  const deadPages = db.prepare("SELECT page_path AS path,SUM(page_views) AS views FROM ga_page_metrics WHERE site_id=? AND date>=? AND date<=? GROUP BY page_path HAVING views>=50 ORDER BY views DESC, page_path ASC LIMIT 3").all(siteId, range.start, range.end) as Array<{ path: string; views: number }>;
   const pagesWithLeads = new Set((db.prepare("SELECT DISTINCT landing_page AS page FROM leads WHERE site_id=? AND landing_page IS NOT NULL").all(siteId) as Array<{ page: string }>).map((row) => String(row.page).replace(/^https?:\/\/[^/]+/, "")));
   for (const row of deadPages) {
     if (pagesWithLeads.has(String(row.path))) continue;
@@ -121,7 +123,7 @@ export function getWeeklyReport(siteId: string, weeks = 1): WeeklyReport | null 
   //   - 指标数字原来走 toLocaleString() 不带 locale，用的是 Node 进程的默认 ICU。
   //     一份中文周报里的千分位格式由部署环境决定，这不该由环境说了算。钉成 en-US。
   const dataQuality: string[] = [];
-  const lastSync = db.prepare("SELECT source,MAX(finished_at) AS finishedAt FROM sync_runs WHERE site_id=? AND status='success' GROUP BY source").all(siteId) as Array<{ source: string; finishedAt: string | null }>;
+  const lastSync = db.prepare("SELECT source,MAX(finished_at) AS finishedAt FROM sync_runs WHERE site_id=? AND status='success' GROUP BY source ORDER BY source ASC").all(siteId) as Array<{ source: string; finishedAt: string | null }>;
   for (const row of lastSync) dataQuality.push(String(row.source).toUpperCase() + " 最近成功同步：" + (row.finishedAt ? new Date(String(row.finishedAt)).toLocaleString("zh-CN", { timeZone: site.timezone }) : "无"));
   const totalLeads = countLeads(range.start, range.end);
   const unknownLeads = countLeads(range.start, range.end, "AND (channel=? OR channel IS NULL)", [UNKNOWN]);

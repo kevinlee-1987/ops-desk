@@ -72,7 +72,7 @@ export function rebuildCatalog(siteId: string, windowDays = 90) {
   const pairSnapshot = latestSnapshot(siteId, "gsc_query_page_metrics", windowDays);
   const best = new Map<string, { page: string; position: number }>();
   if (pairSnapshot) {
-    for (const row of db.prepare("SELECT query,page_url AS page,clicks,average_position AS position FROM gsc_query_page_metrics WHERE site_id=? AND snapshot_date=? AND window_days=? ORDER BY clicks DESC,impressions DESC").all(siteId, pairSnapshot, windowDays) as Array<{ query: string; page: string; position: number }>) {
+    for (const row of db.prepare("SELECT query,page_url AS page,clicks,average_position AS position FROM gsc_query_page_metrics WHERE site_id=? AND snapshot_date=? AND window_days=? ORDER BY clicks DESC,impressions DESC,page_url ASC").all(siteId, pairSnapshot, windowDays) as Array<{ query: string; page: string; position: number }>) {
       const key = String(row.query).toLowerCase();
       if (!best.has(key)) best.set(key, { page: String(row.page), position: Number(row.position) });
     }
@@ -130,7 +130,7 @@ export function getKeywordSnapshot(siteId: string, days: number): KeywordSnapsho
   const planner = new Map((db.prepare("SELECT keyword,monthly_searches AS monthlySearches,competition,cpc_low AS cpcLow,cpc_high AS cpcHigh FROM keyword_trend_metrics WHERE site_id=? AND source='planner' AND period=(SELECT MAX(period) FROM keyword_trend_metrics WHERE site_id=? AND source='planner')").all(siteId, siteId) as Array<Record<string, unknown>>)
     .map((row) => [String(row.keyword).toLowerCase(), { monthlySearches: row.monthlySearches === null ? null : Number(row.monthlySearches), competition: row.competition ? String(row.competition) : null, cpcLow: row.cpcLow === null ? null : Number(row.cpcLow), cpcHigh: row.cpcHigh === null ? null : Number(row.cpcHigh) }]));
 
-  const trendRows = db.prepare("SELECT keyword,period,interest,data_state AS dataState FROM keyword_trend_metrics WHERE site_id=? AND source='trends' ORDER BY keyword,period").all(siteId) as Array<{ keyword: string; period: string; interest: number; dataState: string }>;
+  const trendRows = db.prepare("SELECT keyword,period,interest,data_state AS dataState FROM keyword_trend_metrics WHERE site_id=? AND source='trends' ORDER BY keyword,period,country").all(siteId) as Array<{ keyword: string; period: string; interest: number; dataState: string }>;
   const trendSeries = new Map<string, Array<{ period: string; interest: number; state: string }>>();
   for (const row of trendRows) {
     const key = String(row.keyword).toLowerCase();
@@ -141,7 +141,7 @@ export function getKeywordSnapshot(siteId: string, days: number): KeywordSnapsho
   const leadCounts = new Map((db.prepare("SELECT LOWER(TRIM(keyword)) AS keyword,COUNT(*) AS leads,SUM(CASE WHEN qualified=1 THEN 1 ELSE 0 END) AS qualified,SUM(CASE WHEN stage='ordered' THEN 1 ELSE 0 END) AS orders FROM leads WHERE site_id=? AND keyword IS NOT NULL AND TRIM(keyword)<>'' GROUP BY LOWER(TRIM(keyword))").all(siteId) as Array<Record<string, unknown>>)
     .map((row) => [String(row.keyword), { leads: Number(row.leads), qualified: Number(row.qualified), orders: Number(row.orders) }]));
 
-  const rows: KeywordRow[] = (db.prepare("SELECT keyword,sources,intent,target_country AS targetCountry,target_page AS targetPage,product_line AS productLine,content_status AS contentStatus,manual_status AS manualStatus,notes FROM keyword_catalog WHERE site_id=?").all(siteId) as Array<Record<string, unknown>>)
+  const rows: KeywordRow[] = (db.prepare("SELECT keyword,sources,intent,target_country AS targetCountry,target_page AS targetPage,product_line AS productLine,content_status AS contentStatus,manual_status AS manualStatus,notes FROM keyword_catalog WHERE site_id=? ORDER BY keyword").all(siteId) as Array<Record<string, unknown>>)
     .map((row) => {
       const keyword = String(row.keyword);
       const metric = metrics.get(keyword);
@@ -228,8 +228,11 @@ export function getKeywordSnapshot(siteId: string, days: number): KeywordSnapsho
   // 窗口按站点时区切，理由见 lib/dates.ts
   const zone = (db.prepare("SELECT timezone FROM sites WHERE id=?").get(siteId) as { timezone: string } | undefined)?.timezone ?? "UTC";
   const from = windowStart(windowDays, zone);
-  const pageViews = db.prepare("SELECT page_path AS path,SUM(page_views) AS views FROM ga_page_metrics WHERE site_id=? AND date>=? GROUP BY page_path ORDER BY views DESC LIMIT 20").all(siteId, from) as Array<{ path: string; views: number }>;
-  const leadsByPage = new Map((db.prepare("SELECT landing_page AS page,COUNT(*) AS leads FROM leads WHERE site_id=? AND created_at>=? GROUP BY landing_page").all(siteId, dayStart(from)) as Array<{ page: string | null; leads: number }>)
+  // ORDER BY 补 page_path ASC：只按 views DESC 排时并列页面谁进前 20 由引擎定。
+  // 实测 elandbag 90 天窗口里 /factory.html 与 /blog.html 都是 58 次浏览、
+  // 另有两页并列 14 次正好卡在第 20/21 位 —— 不是顺序变，是**取到哪几页**都会变。
+  const pageViews = db.prepare("SELECT page_path AS path,SUM(page_views) AS views FROM ga_page_metrics WHERE site_id=? AND date>=? GROUP BY page_path ORDER BY views DESC,page_path ASC LIMIT 20").all(siteId, from) as Array<{ path: string; views: number }>;
+  const leadsByPage = new Map((db.prepare("SELECT landing_page AS page,COUNT(*) AS leads FROM leads WHERE site_id=? AND created_at>=? GROUP BY landing_page ORDER BY landing_page ASC").all(siteId, dayStart(from)) as Array<{ page: string | null; leads: number }>)
     .filter((row) => row.page).map((row) => [String(row.page).replace(/^https?:\/\/[^/]+/, ""), Number(row.leads)]));
   const pageOpportunities: PageOpportunity[] = pageViews
     .filter((row) => Number(row.views) >= 30 && (leadsByPage.get(String(row.path)) ?? 0) === 0)
